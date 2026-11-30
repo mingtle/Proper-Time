@@ -79,16 +79,21 @@ namespace ProperTime.Ship
         public const double AntimatterHarvestPerTrap = 40.0 / Day; // 게임용으로 크게 키운 값 (실제 추정치는 μg/년 수준)
         public const double CryosleepFactor = 0.02;
         public const double SpeedOfLight = 299_792_458.0;
+        // RCS: 갑판 모서리의 작은 추진기 4기 × 4 kN, 수소 가스 분사 (비추력 250 s)
+        public const double RcsThrust = 16000;
+        public const double RcsIsp = 250;
 
         // ---- 상태 ----
         public readonly Dictionary<Resource, double> Amount = new Dictionary<Resource, double>();
         public readonly List<(int2 cell, ModuleType type)> Modules = new List<(int2, ModuleType)>();
         public readonly HashSet<int2> DeckCells = new HashSet<int2>();
-        public double Health = 1.0;          // 0이면 사망
+        public bool CabinAirOut;             // 거주 모듈 산소가 바닥남 (안에 있는 승무원이 질식)
         public double BatteryEnergy;         // [J]
         public double PowerGeneration, PowerDemand; // 최근 값 [W]
         public bool PowerShortage;
         public string LastWarning = "";
+        public int Crew = 1;                 // 승무원 수 (멀티플레이 인원). 남은 일수 표시에 쓴다
+        public int CabinCrew = 1;            // 거주 모듈·조종석 공기로 숨 쉬는 인원 (갑판의 우주복 착용자는 제외)
         public int Version;                  // 모듈 구성이 바뀌면 증가 (모델 재생성용)
 
         public static readonly int2[] CoreCells = { new int2(-1, -1), new int2(0, -1), new int2(-1, 0), new int2(0, 0) };
@@ -156,7 +161,7 @@ namespace ProperTime.Ship
             }
         }
 
-        private static bool IsBaseCell(int2 c) => c.x >= -2 && c.x <= 1 && c.y >= -2 && c.y <= 1;
+
 
         // ---- 로켓 방정식 ----
 
@@ -177,6 +182,35 @@ namespace ProperTime.Ship
         public double AvailableRapidity => Math.Log(TotalMass / (TotalMass - Amount[Resource.Antimatter]));
 
         /// <summary>주 엔진 연소: 실제로 낸 추력 비율 (연료 부족이면 0)</summary>
+        /// <summary>RCS 연소: 입력 크기(0~1)만큼. 실제로 낸 비율을 돌려준다</summary>
+        public double BurnRcs(double magnitude, double dt)
+        {
+            if (magnitude <= 0) return 0;
+            double need = RcsThrust / (RcsIsp * G0) * magnitude * dt;
+            double have = Amount[Resource.Hydrogen];
+            if (have <= 0) return 0;
+            double frac = Math.Min(1, have / need);
+            Amount[Resource.Hydrogen] = have - need * frac;
+            return magnitude * frac;
+        }
+
+        /// <summary>갑판·모듈 구성의 해시 (불러오기·동기화로 구성이 바뀌면 모델을 다시 만든다)</summary>
+        public int ContentHash
+        {
+            get
+            {
+                unchecked
+                {
+                    int h = 17;
+                    var cells = new List<int2>(DeckCells);
+                    cells.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
+                    foreach (var c in cells) h = h * 31 + c.x * 1009 + c.y;
+                    foreach (var (c, t) in Modules) h = h * 31 + (c.x * 1009 + c.y) * 17 + (int)t;
+                    return h;
+                }
+            }
+        }
+
         public double BurnMainEngine(double throttle, double dt)
         {
             if (throttle <= 0) return 0;
@@ -199,9 +233,9 @@ namespace ProperTime.Ship
         /// </summary>
         public void Tick(double dt, in ShipEnvironment env)
         {
-            if (dt <= 0 || Health <= 0) return; // 사망 후에는 아무것도 하지 않는다
+            if (dt <= 0) return;
             LastWarning = "";
-            double factor = env.Cryosleep ? CryosleepFactor : 1.0;
+            double factor = (env.Cryosleep ? CryosleepFactor : 1.0) * Math.Max(0, CabinCrew);
 
             // 1. 전력: 발전량과 우선순위별 부하
             double gen = BimodalReactorPower + SolarPower(env.StarFlux) + 500000 * Count(ModuleType.Reactor);
@@ -267,25 +301,10 @@ namespace ProperTime.Ship
                 Add(Resource.Hydrogen, water * 0.111);
             }
 
-            // 6. 승무원 소비
-            double o2 = O2PerDay / Day * factor * dt;
-            double waterUse = WaterPerDay / Day * factor * dt;
-            double food = FoodPerDay / Day * factor * dt;
-            double recovered = Count(ModuleType.Recycler) > 0 ? RecyclerRecovery * running["recycler"] : 0;
-            double netWater = waterUse * (1 - recovered);
-
-            double o2Short = Consume(Resource.Oxygen, o2);
-            double waterShort = Consume(Resource.Water, netWater);
-            double foodShort = Consume(Resource.Food, food);
-
-            // 7. 건강: 산소 없음 → 몇 분, 물 없음 → 약 3일, 식량 없음 → 약 3주 (인간 생존 한계)
-            double damagePerSecond = 0;
-            if (o2Short > 0) { damagePerSecond += 1.0 / 240; LastWarning = "NO OXYGEN — suffocating!"; }
-            if (waterShort > 0) { damagePerSecond += 1.0 / (3 * Day); LastWarning = LastWarning.Length > 0 ? LastWarning : "Out of water — dehydrating!"; }
-            if (foodShort > 0) { damagePerSecond += 1.0 / (21 * Day); LastWarning = LastWarning.Length > 0 ? LastWarning : "Out of food — starving!"; }
-            if (damagePerSecond > 0) Health -= damagePerSecond * dt * (env.Cryosleep ? CryosleepFactor : 1);
-            else Health = Math.Min(1, Health + dt / (2 * Day));
-            Health = Math.Max(0, Health);
+            // 6. 거주 모듈 공기: 안에 있는 승무원이 숨 쉰 산소 (식량·물은 각자 먹고 마신다 — PlayerState)
+            double o2Short = Consume(Resource.Oxygen, O2PerDay / Day * factor * dt);
+            CabinAirOut = o2Short > 0 || (Amount[Resource.Oxygen] <= 0 && CabinCrew > 0);
+            if (CabinAirOut) LastWarning = "Habitat out of oxygen!";
             if (PowerShortage && LastWarning.Length == 0) LastWarning = "Power shortage — modules throttled";
         }
 
@@ -305,13 +324,13 @@ namespace ProperTime.Ship
             switch (r)
             {
                 case Resource.Oxygen:
-                    double o2Net = O2PerDay - HydroponicsO2 * Day * Count(ModuleType.Hydroponics);
+                    double o2Net = O2PerDay * Crew - HydroponicsO2 * Day * Count(ModuleType.Hydroponics);
                     return o2Net <= 0 ? double.PositiveInfinity : Amount[r] / o2Net;
                 case Resource.Water:
                     double rec = Count(ModuleType.Recycler) > 0 ? RecyclerRecovery : 0;
-                    return Amount[r] / (WaterPerDay * (1 - rec));
+                    return Amount[r] / (WaterPerDay * Crew * (1 - rec));
                 case Resource.Food:
-                    double fNet = FoodPerDay - HydroponicsFood * Day * Count(ModuleType.Hydroponics);
+                    double fNet = FoodPerDay * Crew - HydroponicsFood * Day * Count(ModuleType.Hydroponics);
                     return fNet <= 0 ? double.PositiveInfinity : Amount[r] / fNet;
                 default: return double.PositiveInfinity;
             }
@@ -322,10 +341,84 @@ namespace ProperTime.Ship
         public bool CanBuild(ModuleType t, out string reason)
         {
             var spec = ModuleSpec.All[t];
-            if (Amount[Resource.Metal] < spec.MetalCost) { reason = $"needs {spec.MetalCost:N0} kg metal"; return false; }
-            if (t != ModuleType.DeckPlate && FreeCell() == null) { reason = "no free deck plate — expand the deck"; return false; }
+            if (Amount[Resource.Metal] < spec.MetalCost) { reason = ProperTime.Game.Loc.F("needs {0} kg metal", spec.MetalCost.ToString("N0")); return false; }
+            if (t != ModuleType.DeckPlate && FreeCell() == null) { reason = ProperTime.Game.Loc.T("no free deck plate — expand the deck"); return false; }
             reason = "";
             return true;
+        }
+
+        public static bool IsBaseCell(int2 c) => c.x >= -2 && c.x <= 1 && c.y >= -2 && c.y <= 1;
+
+        /// <summary>정해진 칸에 지을 수 있는가 (직접 놓는 건설). 갑판 판은 기존 갑판에 맞닿은 빈 칸에.</summary>
+        public bool CanPlace(ModuleType t, int2 cell, out string reason)
+        {
+            reason = "";
+            if (t == ModuleType.DeckPlate)
+            {
+                if (DeckCells.Contains(cell)) { reason = ProperTime.Game.Loc.T("already a deck plate here"); return false; }
+                bool touching = DeckCells.Contains(cell + new int2(1, 0)) || DeckCells.Contains(cell + new int2(-1, 0)) ||
+                                DeckCells.Contains(cell + new int2(0, 1)) || DeckCells.Contains(cell + new int2(0, -1));
+                if (!touching) { reason = ProperTime.Game.Loc.T("must touch the deck"); return false; }
+                if (math.abs(cell.x) > 12 || math.abs(cell.y) > 12) { reason = ProperTime.Game.Loc.T("too far from the core"); return false; }
+                return true;
+            }
+            if (!DeckCells.Contains(cell)) { reason = ProperTime.Game.Loc.T("needs a deck plate"); return false; }
+            if (Array.IndexOf(CoreCells, cell) >= 0) { reason = ProperTime.Game.Loc.T("habitat is here"); return false; }
+            foreach (var m in Modules) if (m.cell.Equals(cell)) { reason = ProperTime.Game.Loc.T("slot occupied"); return false; }
+            return true;
+        }
+
+        /// <summary>정해진 칸에 짓기. 금속은 호출하는 쪽이 낸다 (개인 인벤토리 → 배 저장고 순)</summary>
+        public bool PlaceAt(ModuleType t, int2 cell)
+        {
+            if (!CanPlace(t, cell, out _)) return false;
+            if (t == ModuleType.DeckPlate) DeckCells.Add(cell);
+            else Modules.Add((cell, t));
+            Version++;
+            return true;
+        }
+
+        /// <summary>
+        /// 철거: 칸에 모듈이 있으면 모듈을, 없으면 (기본 갑판이 아닌) 갑판 판을 뜯는다.
+        /// 갑판 판은 떼어내도 나머지 갑판이 서로 이어져 있을 때만. 금속의 절반을 돌려받는다 (돌려받을 양 반환, 실패 시 −1).
+        /// </summary>
+        public double Demolish(int2 cell, out string what)
+        {
+            what = "";
+            for (int i = 0; i < Modules.Count; i++)
+                if (Modules[i].cell.Equals(cell))
+                {
+                    var t = Modules[i].type;
+                    Modules.RemoveAt(i);
+                    Version++;
+                    what = ModuleSpec.All[t].Name;
+                    return ModuleSpec.All[t].MetalCost * 0.5;
+                }
+            if (!DeckCells.Contains(cell) || IsBaseCell(cell)) return -1;
+            DeckCells.Remove(cell);
+            if (!DeckConnected()) { DeckCells.Add(cell); return -1; }
+            Version++;
+            what = ModuleSpec.All[ModuleType.DeckPlate].Name;
+            return ModuleSpec.All[ModuleType.DeckPlate].MetalCost * 0.5;
+        }
+
+        private bool DeckConnected()
+        {
+            var seen = new HashSet<int2>();
+            var queue = new Queue<int2>();
+            queue.Enqueue(new int2(0, 0));
+            seen.Add(new int2(0, 0));
+            var dirs = new[] { new int2(1, 0), new int2(-1, 0), new int2(0, 1), new int2(0, -1) };
+            while (queue.Count > 0)
+            {
+                var c = queue.Dequeue();
+                foreach (var d in dirs)
+                {
+                    var n = c + d;
+                    if (DeckCells.Contains(n) && seen.Add(n)) queue.Enqueue(n);
+                }
+            }
+            return seen.Count == DeckCells.Count;
         }
 
         public bool Build(ModuleType t)

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using ProperTime.Core;
+using ProperTime.Game;
+using ProperTime.Net;
 using ProperTime.Physics;
 using ProperTime.Ship;
 using ProperTime.Universe;
@@ -148,6 +150,7 @@ namespace ProperTime.Demo
             RenderSettings.ambientMode = AmbientMode.Flat;
             RenderSettings.ambientLight = new Color(0.03f, 0.03f, 0.035f);
 
+            LoadSettings();
             CreatePostProcessing();
 
             if (shipMaterial == null) shipMaterial = new Material(Shader.Find("Universal Render Pipeline/Lit"));
@@ -159,7 +162,7 @@ namespace ProperTime.Demo
             if (plumeMaterial == null) plumeMaterial = new Material(Shader.Find("ProperTime/Additive"));
 
             _sphereMesh = CubeSphereMesh.Create(128);
-            _map = new GalaxyMap(_galaxy, mapPointMaterial) { TravelRequested = OnTravelRequested, Quote = CruiseQuote };
+            _map = new GalaxyMap(_galaxy, mapPointMaterial) { TravelRequested = OnMapTravel, Quote = CruiseQuote };
             _res = new ShipSystems();
             _debris = new DebrisField(shipMaterial);
             _model = ShipModel.Build(shipMaterial, plumeMaterial);
@@ -200,6 +203,8 @@ namespace ProperTime.Demo
                 if (_autopilot != null && _startProgress >= 0) _time = _autopilot.StartTime + _autopilot.Duration * _startProgress;
             }
             if (_startThrottle >= 0) _throttle = (float)_startThrottle;
+            ApplySettings();
+            StartSession();
             if (_startMap)
             {
                 ToggleMap();
@@ -375,6 +380,7 @@ namespace ProperTime.Demo
         {
             var profile = ScriptableObject.CreateInstance<VolumeProfile>();
             var bloom = profile.Add<Bloom>(true);
+            _bloom = bloom;
             bloom.threshold.Override(1.6f);
             bloom.intensity.Override(0.8f);
             bloom.scatter.Override(0.75f);
@@ -443,15 +449,13 @@ namespace ProperTime.Demo
 
         // ================= 여행 =================
 
-        private void ShowMessage(string m) { _message = m; _messageTime = Time.time; }
-
-        private void OnTravelRequested(StarRef star, int bodyIndex, double accel)
+        /// <summary>여행 실행 (호스트). 지도 닫기는 요청한 사람의 PC에서 한다.</summary>
+        private void DoTravel(StarRef star, int bodyIndex, double accel)
         {
             _cruiseAccel = accel;
             if (star.SameAs(_currentStar))
             {
                 if (bodyIndex <= 0 || bodyIndex >= _system.Bodies.Count) return;
-                ToggleMap();
                 _targetIndex = bodyIndex;
                 StartAutopilot(_system.Bodies[bodyIndex]);
             }
@@ -487,7 +491,6 @@ namespace ProperTime.Demo
                 ShowMessage("Not enough antimatter for that trip. Choose a lower acceleration or harvest more at a gas giant.");
                 return;
             }
-            if (_map.IsOpen) ToggleMap();
             _cruiseMass0 = _res.TotalMass;
             _cruiseAntimatter0 = _res.Amount[Resource.Antimatter];
             _drilling = false;
@@ -530,8 +533,10 @@ namespace ProperTime.Demo
 
             bool decelerating = _time - _cruise.StartTime > _cruise.HalfCoordinateTime;
             AlignUpright(decelerating ? -_cruise.Direction : _cruise.Direction);
+            _thrustTotal = (decelerating ? -_cruise.Direction : _cruise.Direction) * _cruise.Acceleration;
             _throttle = 1;
-            if (_time >= _cruise.EndTime) ArriveAt(_cruiseTarget, _cruise.Direction, _cruiseBodyIndex);
+            // 도착 처리(항성계 전환)는 호스트만. 참가자는 호스트 스냅샷을 기다린다
+            if (_time >= _cruise.EndTime && !IsClient) ArriveAt(_cruiseTarget, _cruise.Direction, _cruiseBodyIndex);
         }
 
         private void ArriveAt(StarRef target, double3 approachDir, int bodyIndex)
@@ -564,13 +569,14 @@ namespace ProperTime.Demo
             // 엔진 추력 = 경로 가속도 − 중력
             double3 g = GravityIntegrator.Acceleration(_shipPos, _time, _system.Bodies);
             double3 thrust = aPath - g;
+            _thrustTotal = thrust;
             _gravityCompensation = math.length(g);
             double thrustMag = math.length(thrust);
             _throttle = (float)math.saturate(thrustMag / TorchAcceleration);
             if (thrustMag > 1e-6) AlignUpright(thrust);
             _deltaVUsed += thrustMag * simDt;
             _res.Add(Resource.Antimatter, -_res.TotalMass * (1 - Math.Exp(-thrustMag * simDt / Constants.SpeedOfLight)));
-            if (_time >= _autopilot.EndTime)
+            if (_time >= _autopilot.EndTime && !IsClient)
             {
                 _autopilot.Evaluate(_autopilot.EndTime, out _shipPos, out _shipVel, out _);
                 ShowMessage($"Arrived: {_autopilot.Target.Name} orbit at {FormatDistance(_autopilot.OrbitRadius - _autopilot.Target.Radius)} altitude");
@@ -626,14 +632,59 @@ namespace ProperTime.Demo
 
         private void Update()
         {
+            NetReceive();
+            if (MenuBlocksWorld) return; // 메인 메뉴·접속 중: 세계 정지
+
             var kb = Keyboard.current;
-            if (kb != null && (kb.mKey.wasPressedThisFrame || (_map.IsOpen && kb.escapeKey.wasPressedThisFrame))) ToggleMap();
+            if (kb != null && kb.escapeKey.wasPressedThisFrame)
+            {
+                if (_map.IsOpen) ToggleMap();
+                else if (_buildMenu) _buildMenu = false;
+                else if (_storageOpen) _storageOpen = false;
+                else _menu = _menu == Menu.Pause ? Menu.None : Menu.Pause;
+            }
+            if (kb != null && kb.mKey.wasPressedThisFrame && _menu == Menu.None) ToggleMap();
 
             Vector3 pilot = Vector3.zero;
+            _rcsInput = Vector3.zero;
             if (_map.IsOpen) _map.Update();
-            else pilot = HandleInput();
+            else if (_menu == Menu.None && !_gameOver && !_won && !Me.Down)
+            {
+                HandleGameInput(kb);   // 선원 일 (갈고리·드릴): 걷는 중이든 조종 중이든
+                if (!_seated) HotbarInput(kb, Mouse.current);
+                if (_seated)
+                {
+                    if (kb != null && kb.vKey.wasPressedThisFrame) StandUp();
+                    else pilot = HandleInput();
+                }
+                else UpdateWalker(kb, Mouse.current);
+            }
+            _pilotAttitude = pilot;
+            CheckRevive();
+            SendAvatar();
 
-            double dt = _gameOver || _won ? 0 : Time.deltaTime * WarpLevels[_warpIndex];
+            // 호스트: 조종사가 다른 사람이면 그 사람이 보낸 입력을 쓴다 (1초 넘게 끊기면 자세·RCS는 0)
+            if (!IsClient)
+            {
+                if (IsLocalPilot) _rcsActive = _rcsInput;
+                else
+                {
+                    bool fresh = Time.unscaledTime - _remoteInputTime < 1f;
+                    pilot = fresh ? _remoteAttitude : Vector3.zero;
+                    _rcsActive = fresh ? _remoteRcs : Vector3.zero;
+                    _throttle = _remoteThrottle;
+                }
+            }
+            else if (IsLocalPilot)
+            {
+                if (_cmdTest) _rcsInput = new Vector3(0, 0, 1); // 테스트: 조종을 넘겨받으면 RCS 전진
+                _rcsActive = _rcsInput;
+            }
+
+            // 혼자 하는 중에 일시정지 메뉴를 열면 세계도 멈춘다 (다른 사람이 있으면 계속 흐른다)
+            bool solo = _net == null || _players.Count <= 1;
+            bool frozen = _gameOver || _won || (_menu == Menu.Pause && solo && !IsClient);
+            double dt = frozen ? 0 : Time.deltaTime * WarpLevels[_warpIndex];
             _gravityCompensation = 0;
             _attitude.SetMass((float)_res.TotalMass, ShipModel.BoundingSize);
             if (_cruise != null) CruiseStep(dt);
@@ -650,7 +701,16 @@ namespace ProperTime.Demo
                 Simulate(dt);
                 _properTime += _time - before;
             }
-            GameStep(dt);
+            // 자원·잔해·목표는 호스트만 계산 (참가자는 스냅샷으로 받는다)
+            if (!IsClient) GameStep(dt);
+            else
+            {
+                // 참가자: 화면 표시용 환경(햇빛·착륙지 정보)과 목표 목록만 직접 계산
+                _debris.Extrapolate(Time.deltaTime);
+                _env = BuildEnvironment();
+                UpdateObjectives(_system.FindDominantBody(_shipPos, _time));
+            }
+            NetSendAndAutosave();
             UpdateSky();
         }
 
@@ -723,6 +783,10 @@ namespace ProperTime.Demo
             _model.Root.SetPositionAndRotation(Vector3.zero, _attitude.Rotation);
             _model.SetThrottle(_res.Amount[Resource.Hydrogen] > 0 || _cruise != null || _autopilot != null ? _throttle : 0, Time.time);
             _model.Sync(_res);
+            _model.SetRcs(_rcsActive);
+            UpdateCrewModels();
+            UpdateCursor();
+            DrawGhost();
             _debris.Render(focus, Time.deltaTime);
             _model.SetHookLine(_debris.Hooked != null ? WorldSpace.ToUnity(_debris.Hooked.Pos - focus) : (Vector3?)null);
 
@@ -740,8 +804,12 @@ namespace ProperTime.Demo
             var rot = localFrame * Quaternion.Euler(_pitch, _yaw, 0);
             Vector3 camPos = rot * new Vector3(0, 0, -_camDistance);
             camPos = KeepCameraAboveGround(reference, refPos, camPos);
-            _cam.transform.SetPositionAndRotation(camPos, rot);
-            _sky.position = camPos;
+            if (PlaceFirstPersonCamera()) camPos = _cam.transform.position;
+            else
+            {
+                _cam.transform.SetPositionAndRotation(camPos, rot);
+                _sky.position = camPos;
+            }
 
             Vector3 beta = _cruise != null && _beta > 1e-6 ? WorldSpace.ToUnity(math.normalize(_shipVel)) * (float)_beta : Vector3.zero;
             Shader.SetGlobalVector(ShipBetaId, beta);
@@ -797,9 +865,10 @@ namespace ProperTime.Demo
             if (kb == null) return Vector3.zero;
 
             int maxWarp = _cruise != null ? WarpLevels.Length - 1 : MaxSystemWarpIndex;
-            if (kb.periodKey.wasPressedThisFrame) _warpIndex = Math.Min(_warpIndex + 1, maxWarp);
-            if (kb.commaKey.wasPressedThisFrame) _warpIndex = Math.Max(_warpIndex - 1, 0);
-            _warpIndex = Math.Min(_warpIndex, maxWarp);
+            bool helm = IsLocalPilot && _seated;
+            void NeedHelm() => LocalMessage(Loc.F("{0} has the helm. Sit in the cockpit (E) to take it.", NameOf(_helmId)));
+            if (kb.periodKey.wasPressedThisFrame) { if (helm) Issue(new Command { Type = Cmd.SetWarp, I0 = Math.Min(_warpIndex + 1, maxWarp) }); else NeedHelm(); }
+            if (kb.commaKey.wasPressedThisFrame) { if (helm) Issue(new Command { Type = Cmd.SetWarp, I0 = Math.Max(_warpIndex - 1, 0) }); else NeedHelm(); }
 
             if (mouse != null)
             {
@@ -814,22 +883,29 @@ namespace ProperTime.Demo
             }
 
             // 목표 천체 선택 / 자동 조종
-            if (kb.leftBracketKey.wasPressedThisFrame) _targetIndex = (_targetIndex - 1 + _system.Bodies.Count) % _system.Bodies.Count;
-            if (kb.rightBracketKey.wasPressedThisFrame) _targetIndex = (_targetIndex + 1) % _system.Bodies.Count;
-            if (kb.gKey.wasPressedThisFrame)
-            {
-                if (_autopilot != null) { _autopilot = null; ShowMessage("Autopilot cancelled"); }
-                else StartAutopilot(_system.Bodies[_targetIndex]);
-            }
-            HandleGameInput(kb);
-            if (_cruise != null || _autopilot != null) return Vector3.zero;
+            if (kb.leftBracketKey.wasPressedThisFrame) { if (helm) Issue(new Command { Type = Cmd.SetTarget, I0 = _targetIndex - 1 }); else NeedHelm(); }
+            if (kb.rightBracketKey.wasPressedThisFrame) { if (helm) Issue(new Command { Type = Cmd.SetTarget, I0 = _targetIndex + 1 }); else NeedHelm(); }
+            if (kb.gKey.wasPressedThisFrame) { if (helm) Issue(new Command { Type = Cmd.ToggleAutopilot, I0 = _targetIndex }); else NeedHelm(); }
+            if (_cruise != null || _autopilot != null || !helm) return Vector3.zero;
 
             // SAS
-            if (kb.tKey.wasPressedThisFrame) _attitude.Mode = _attitude.Mode == SasMode.Off ? SasMode.Stability : SasMode.Off;
+            if (kb.tKey.wasPressedThisFrame) Issue(new Command { Type = Cmd.SetSas, I0 = (int)(_attitude.Mode == SasMode.Off ? SasMode.Stability : SasMode.Off) });
             var modes = new[] { (kb.digit1Key, SasMode.Stability), (kb.digit2Key, SasMode.Prograde), (kb.digit3Key, SasMode.Retrograde),
                                 (kb.digit4Key, SasMode.RadialOut), (kb.digit5Key, SasMode.RadialIn), (kb.digit6Key, SasMode.Normal),
                                 (kb.digit7Key, SasMode.AntiNormal), (kb.digit8Key, SasMode.SurfaceRetrograde) };
-            foreach (var (key, mode) in modes) if (key.wasPressedThisFrame) _attitude.Mode = mode;
+            foreach (var (key, mode) in modes) if (key.wasPressedThisFrame) Issue(new Command { Type = Cmd.SetSas, I0 = (int)mode });
+
+            // RCS 이동 (우주선 좌표): I/K 앞뒤, J/L 좌우, U/O 위아래. 고배속에서는 꺼진다
+            if (WarpLevels[_warpIndex] <= 10)
+            {
+                if (kb.iKey.isPressed) _rcsInput.z += 1;
+                if (kb.kKey.isPressed) _rcsInput.z -= 1;
+                if (kb.lKey.isPressed) _rcsInput.x += 1;
+                if (kb.jKey.isPressed) _rcsInput.x -= 1;
+                if (kb.uKey.isPressed) _rcsInput.y += 1;
+                if (kb.oKey.isPressed) _rcsInput.y -= 1;
+                _rcsInput = Vector3.ClampMagnitude(_rcsInput, 1f);
+            }
 
             // 스로틀 (고배속에서는 엔진 정지)
             if (WarpLevels[_warpIndex] > 10) _throttle = 0;
@@ -930,6 +1006,13 @@ namespace ProperTime.Demo
                 double burn = _res.BurnMainEngine(_throttle, dt);
                 thrustAccel = ShipSystems.MainEngineThrust / _res.TotalMass * burn;
                 _thrust = WorldSpace.FromUnity(_attitude.ThrustAxis) * thrustAccel;
+                if (_rcsActive.sqrMagnitude > 1e-4f && WarpLevels[_warpIndex] <= 10)
+                {
+                    double rcs = _res.BurnRcs(_rcsActive.magnitude, dt);
+                    double3 dir = WorldSpace.FromUnity((_attitude.Rotation * _rcsActive).normalized);
+                    _thrust += dir * (ShipSystems.RcsThrust / _res.TotalMass * rcs);
+                }
+                _thrustTotal = _thrust;
                 GravityIntegrator.Step(ref _shipPos, ref _shipVel, _time, dt, _system.Bodies, extra);
                 _time += dt;
                 remaining -= dt;
@@ -958,12 +1041,11 @@ namespace ProperTime.Demo
                         bool crashed = _touchdownSpeed > 12 || _touchdownTilt > 30;
                         ShowMessage(crashed ? $"CRASH on {b.Name}: {_touchdownSpeed:N1} m/s, tilt {_touchdownTilt:N0}°"
                                             : $"Touchdown on {b.Name}: {_touchdownSpeed:N1} m/s, tilt {_touchdownTilt:N0}°");
-                        if (crashed)
+                        if (crashed && !IsClient)
                         {
-                            // 충격: 12 m/s 초과분에 비례 (약 50 m/s면 치명적). 넘어지면(기울기) 추가 피해
+                            // 충격: 12 m/s 초과분에 비례 (약 50 m/s면 치명적). 넘어지면(기울기) 추가 피해. 60 m/s를 넘으면 뗏목이 부서진다
                             double damage = Math.Max(0, _touchdownSpeed - 12) / 40 + (_touchdownTilt > 30 ? 0.3 : 0);
-                            _res.Health = Math.Max(0, _res.Health - damage);
-                            if (_res.Health <= 0) _res.LastWarning = $"Crashed into {b.Name} at {_touchdownSpeed:N0} m/s";
+                            CrashDamage(damage, b.Name, _touchdownSpeed);
                         }
                         break;
                     }
@@ -987,18 +1069,22 @@ namespace ProperTime.Demo
 
         private void OnGUI()
         {
-            if (_map.IsOpen) { _map.OnGUI(); return; }
+            EnsureUiFont();
             var baseStyle = new GUIStyle(GUI.skin.label) { fontSize = 14, richText = false };
             baseStyle.normal.textColor = Color.white;
+            if (MenuBlocksWorld) { DrawMenus(baseStyle); return; }
+            if (_map.IsOpen) { _map.OnGUI(); return; }
 
             _fps = Mathf.Lerp(_fps, 1f / Mathf.Max(Time.unscaledDeltaTime, 1e-4f), 0.05f);
             var date = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc).AddSeconds(Math.Min(_time, 2.5e11));
             double dilation = (_time - _properTime) / Constants.Day;
             string text =
-                $"Galaxy date  {date:yyyy-MM-dd HH:mm:ss}   ({_fps:N0} fps)\n" +
-                $"Ship clock   {_properTime / Constants.JulianYear:N4} yr" + (dilation > 0.01 ? $"   (behind galaxy by {dilation:N1} days)\n" : "\n") +
-                $"Time warp    x{WarpLevels[_warpIndex]:N0}{(_warpLimited ? "  (CPU limited)" : "")}\n" +
-                $"System       {_currentStar.Name}\n\n";
+                $"{Loc.Label("Galaxy date")}{date:yyyy-MM-dd HH:mm:ss}   ({_fps:N0} fps)\n" +
+                $"{Loc.Label("Ship clock")}{_properTime / Constants.JulianYear:N4} yr" + (dilation > 0.01 ? $"   (behind galaxy by {dilation:N1} days)\n" : "\n") +
+                $"{Loc.Label("Time warp")}x{WarpLevels[_warpIndex]:N0}{(_warpLimited ? "  (CPU limited)" : "")}\n" +
+                $"{Loc.Label("System")}{_currentStar.Name}\n" +
+                $"{Loc.Label("Crew")}{_players.Count}/{NetSession.MaxPlayers}   {Loc.F("pilot {0}", NameOf(_helmId))}" +
+                (IsLocalPilot ? " " + Loc.T("(you)") : "") + "   ·   " + Loc.T(_seated ? "At the helm" : "On foot") + "\n\n";
             text += _cruise != null ? CruiseText() : FlightText();
 
             var style = new GUIStyle(GUI.skin.label) { fontSize = 14, richText = false };
@@ -1009,16 +1095,22 @@ namespace ProperTime.Demo
             DrawSurvivalPanel(baseStyle);
             DrawBuildMenu(baseStyle);
 
-            // 조작 안내 (오른쪽 아래)
-            Panel(new Rect(Screen.width - 440, Screen.height - 140, 432, 134), 0.5f);
-            var help = new GUIStyle(style) { fontSize = 12 };
-            help.normal.textColor = new Color(0.75f, 0.8f, 0.85f);
-            GUI.Label(new Rect(Screen.width - 430, Screen.height - 136, 420, 130),
-                "W/S A/D tilt · Q/E spin · Shift/Ctrl throttle · Z full · X cut\n" +
-                "T SAS · 1 hold 2 prograde 3 retro 4 up 5 down 6 normal 7 anti 8 landing\n" +
-                "[ ] target · G autopilot to target (1 g, antimatter) · M galaxy map\n" +
-                "F hook debris · H drill (landed) · B build\n" +
-                "RMB look · wheel zoom · . , time warp", help);
+            // 조작 안내 (오른쪽 아래, 설정에서 끌 수 있다)
+            if (_settings.ShowHelp)
+            {
+                Panel(new Rect(Screen.width - 440, Screen.height - 150, 432, 144), 0.5f);
+                var help = new GUIStyle(style) { fontSize = 12, wordWrap = true };
+                help.normal.textColor = new Color(0.78f, 0.82f, 0.88f);
+                string lines = _seated
+                    ? Loc.T("At the helm: W/S A/D tilt · Q/E spin · Shift/Ctrl throttle · Z full · X cut · V stand up") + "\n" +
+                      Loc.T("RCS: I/K J/L U/O · SAS: T, 1–8 · target [ ] · autopilot G · warp . ,")
+                    : Loc.T("On foot: WASD move · Shift run · Space jump · mouse look · E use · C outside view · 1–8 hotbar · Tab inventory");
+                GUI.Label(new Rect(Screen.width - 430, Screen.height - 146, 416, 140),
+                          lines + "\n" + Loc.T("Crew: F hook · H drill · M galaxy map · Esc menu · hammer (slot 1): LMB build, RMB take down, wheel change"), help);
+            }
+            DrawWalkerHud(baseStyle);
+            DrawCrewHud(baseStyle);
+            DrawStorage(baseStyle);
 
             if (Time.time - _messageTime < 6 && _message.Length > 0)
             {
@@ -1027,6 +1119,8 @@ namespace ProperTime.Demo
                 GUI.Label(new Rect(0, 60, Screen.width, 30), _message, msg);
             }
             DrawEndScreen(baseStyle);
+            DrawCrewLabels(baseStyle);
+            DrawMenus(baseStyle);
         }
 
         private string CruiseText()
@@ -1038,12 +1132,12 @@ namespace ProperTime.Demo
             string dest = _cruiseBodyIndex > 0 ? $"{_cruiseTarget.Name} (then planet {(char)('a' + _cruiseBodyIndex)})" : _cruiseTarget.Name;
             return
                 $"INTERSTELLAR CRUISE → {dest}\n" +
-                $"Drive        {_cruise.Acceleration / TorchAcceleration:0.###} g {(decelerating ? "decelerating (flipped)" : "accelerating")}" +
+                $"{Loc.Label("Drive")}{_cruise.Acceleration / TorchAcceleration:0.###} g {(decelerating ? "decelerating (flipped)" : "accelerating")}" +
                 $"   + gravity comp. {_gravityCompensation:G2} m/s²\n" +
-                $"Speed        {_beta:N6} c   ({_beta * Constants.SpeedOfLight / 1000:N0} km/s)\n" +
-                $"Lorentz γ    {_gamma:N4}   (ship clock runs {1 / _gamma:P1} of galaxy rate)\n" +
-                $"Distance     {remainingM / Constants.LightYear:N4} ly to go   (of {_cruise.Distance / Constants.LightYear:N3} ly)\n" +
-                $"ETA          ship {remainingProper / Constants.JulianYear:N3} yr  /  galaxy {remainingCoord / Constants.JulianYear:N3} yr\n" +
+                $"{Loc.Label("Speed")}{_beta:N6} c   ({_beta * Constants.SpeedOfLight / 1000:N0} km/s)\n" +
+                $"{Loc.Label("Lorentz γ")}{_gamma:N4}   (ship clock runs {1 / _gamma:P1} of galaxy rate)\n" +
+                $"{Loc.Label("Distance")}{remainingM / Constants.LightYear:N4} ly to go   (of {_cruise.Distance / Constants.LightYear:N3} ly)\n" +
+                $"{Loc.Label("ETA")}ship {remainingProper / Constants.JulianYear:N3} yr  /  galaxy {remainingCoord / Constants.JulianYear:N3} yr\n" +
                 "Ahead: blue-shifted & crowded (aberration). Behind: red & faint.\n";
         }
 
@@ -1072,22 +1166,22 @@ namespace ProperTime.Demo
             var target = _system.Bodies[_targetIndex];
             double targetDist = math.distance(target.GetPosition(_time), _shipPos) - target.Radius;
 
-            string s = $"Reference    {reference.Name}{status}\n";
+            string s = $"{Loc.Label("Reference")}{reference.Name}{status}\n";
             if (!reference.IsStar)
             {
-                s += $"Body         g {reference.SurfaceGravity:N2} m/s²   T {reference.Temperature:N0} K" +
+                s += $"{Loc.Label("Body")}g {reference.SurfaceGravity:N2} m/s²   T {reference.Temperature:N0} K" +
                      (reference.AtmosphereDensity > 0 ? $"   air {reference.AtmosphereDensity:G3} kg/m³\n" : "   no atmosphere\n");
-                s += $"Position     {Math.Abs(lat):N2}°{(lat >= 0 ? "N" : "S")} {Math.Abs(lon):N2}°{(lon >= 0 ? "E" : "W")}" +
+                s += $"{Loc.Label("Position")}{Math.Abs(lat):N2}°{(lat >= 0 ? "N" : "S")} {Math.Abs(lon):N2}°{(lon >= 0 ? "E" : "W")}" +
                      $"   ground {(terrainHeight >= 0 || reference.Terrain?.HasOcean != true ? $"{terrainHeight:N0} m" : $"sea (depth {-terrainHeight:N0} m)")}\n";
-                s += $"Altitude     {FormatDistance(altitude)}   (above ground {FormatDistance(agl)})\n";
-                s += $"Speed        {math.length(relV):N1} m/s   ground {math.length(groundV):N1} m/s   vertical {vertical:+0.0;-0.0} m/s\n";
+                s += $"{Loc.Label("Altitude")}{FormatDistance(altitude)}   (above ground {FormatDistance(agl)})\n";
+                s += $"{Loc.Label("Speed")}{math.length(relV):N1} m/s   ground {math.length(groundV):N1} m/s   vertical {vertical:+0.0;-0.0} m/s\n";
             }
             else
             {
-                s += $"Distance     {FormatDistance(math.length(rel))} from star\nSpeed        {math.length(relV):N1} m/s\n";
+                s += $"{Loc.Label("Distance")}{FormatDistance(math.length(rel))} from star\nSpeed        {math.length(relV):N1} m/s\n";
             }
-            s += $"Gravity      {g:N3} m/s²" + (_airDensity > 1e-9 ? $"   air {_airDensity:G3} kg/m³  q {_dynamicPressure / 1000:N2} kPa\n" : "\n");
-            s += $"Orbit        Pe {FormatDistance(orbit.Periapsis - reference.Radius)}  Ap {(orbit.IsBound ? FormatDistance(orbit.Apoapsis - reference.Radius) : "escape")}" +
+            s += $"{Loc.Label("Gravity")}{g:N3} m/s²" + (_airDensity > 1e-9 ? $"   air {_airDensity:G3} kg/m³  q {_dynamicPressure / 1000:N2} kPa\n" : "\n");
+            s += $"{Loc.Label("Orbit")}Pe {FormatDistance(orbit.Periapsis - reference.Radius)}  Ap {(orbit.IsBound ? FormatDistance(orbit.Apoapsis - reference.Radius) : "escape")}" +
                  $"  T {(orbit.IsBound ? FormatDuration(orbit.Period) : "-")}\n\n";
 
             if (_autopilot != null)
@@ -1098,13 +1192,13 @@ namespace ProperTime.Demo
             }
             else
             {
-                s += $"Throttle     {_throttle * 100:N0}%   ({ShipSystems.MainEngineThrust / _res.TotalMass * _throttle:N1} m/s², TWR {twr * _throttle:N2} / max {twr:N2})\n" +
-                     $"SAS          {_attitude.Mode}   tilt {Vector3.Angle(_attitude.ThrustAxis, WorldSpace.ToUnity(math.normalize(rel))):N0}° from vertical\n";
+                s += $"{Loc.Label("Throttle")}{_throttle * 100:N0}%   ({ShipSystems.MainEngineThrust / _res.TotalMass * _throttle:N1} m/s², TWR {twr * _throttle:N2} / max {twr:N2})\n" +
+                     $"{Loc.Label("SAS")}{_attitude.Mode}   tilt {Vector3.Angle(_attitude.ThrustAxis, WorldSpace.ToUnity(math.normalize(rel))):N0}° from vertical\n";
             }
-            s += $"Δv used      {_deltaVUsed:N0} m/s\n";
-            s += $"Target       {target.Name}  {(target == reference ? "(here)" : FormatDistance(targetDist))}   [G] fly there\n";
+            s += $"{Loc.Label("Δv used")}{_deltaVUsed:N0} m/s\n";
+            s += $"{Loc.Label("Target")}{target.Name}  {(target == reference ? "(here)" : FormatDistance(targetDist))}   [G] fly there\n";
             if (_terrains.TryGetValue(reference, out var tr))
-                s += $"Terrain LOD  {tr.DrawnChunks} chunks, depth {tr.MaxDrawnDepth}, building {tr.PendingBuilds}\n";
+                s += $"{Loc.Label("Terrain LOD")}{tr.DrawnChunks} chunks, depth {tr.MaxDrawnDepth}, building {tr.PendingBuilds}\n";
             return s;
         }
 
@@ -1125,6 +1219,7 @@ namespace ProperTime.Demo
 
         private void OnDestroy()
         {
+            OnDestroyNet();
             foreach (var t in _terrains.Values) t.Dispose();
         }
     }

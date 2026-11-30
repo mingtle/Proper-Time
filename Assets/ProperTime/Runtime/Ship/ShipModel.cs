@@ -23,7 +23,18 @@ namespace ProperTime.Ship
         private Material _plumeMat, _plumeCoreMat;
         private readonly Dictionary<string, Material> _mats = new Dictionary<string, Material>();
         private Material _lit;
-        private int _builtVersion = -1;
+        private int _builtHash = int.MinValue;
+        private readonly List<Transform> _rcsPuffs = new List<Transform>();
+        private readonly List<Transform> _crew = new List<Transform>();
+        private Material _rcsMat;
+
+        // 갑판 모서리 RCS 노즐 위치와 분사 방향 (우주선 좌표)
+        private static readonly (Vector3 pos, Vector3 dir)[] RcsNozzles =
+        {
+            (new Vector3(5.2f, 0.2f, 0), Vector3.right), (new Vector3(-5.2f, 0.2f, 0), Vector3.left),
+            (new Vector3(0, 0.2f, 5.2f), Vector3.forward), (new Vector3(0, 0.2f, -5.2f), Vector3.back),
+            (new Vector3(3.5f, 0.6f, 3.5f), Vector3.up), (new Vector3(-3.5f, -0.4f, -3.5f), Vector3.down),
+        };
 
         public static ShipModel Build(Material lit, Material additive)
         {
@@ -36,6 +47,18 @@ namespace ProperTime.Ship
             m._plumeCore = MeshObject(m.Root, "Plume Core", CreatePlume(16), m._plumeCoreMat);
             m._hook = m.Prim(m.Root, PrimitiveType.Cylinder, "Hook Line", Vector3.zero, Vector3.one, Quaternion.identity, "frame");
             m._hook.gameObject.SetActive(false);
+            m._rcsMat = new Material(additive);
+            m._rcsMat.SetColor("_Color", new Color(1.5f, 1.6f, 1.8f));
+            var puffMesh = CreatePlume(10);
+            foreach (var (pos, dir) in RcsNozzles)
+            {
+                var t = MeshObject(m.Root, "RCS Puff", puffMesh, m._rcsMat);
+                t.localPosition = pos;
+                t.localRotation = Quaternion.FromToRotation(Vector3.down, dir); // 화염 메시는 아래(-Y)로 뻗는다
+                t.localScale = new Vector3(0.25f, 1.6f, 0.25f);
+                t.gameObject.SetActive(false);
+                m._rcsPuffs.Add(t);
+            }
             m.SetThrottle(0, 0);
             return m;
         }
@@ -105,8 +128,9 @@ namespace ProperTime.Ship
 
         public void Sync(ShipSystems ship)
         {
-            if (ship.Version == _builtVersion) return;
-            _builtVersion = ship.Version;
+            int hash = ship.ContentHash;
+            if (hash == _builtHash) return;
+            _builtHash = hash;
             if (_modules != null) Object.Destroy(_modules.gameObject);
             _modules = new GameObject("Deck & Modules").transform;
             _modules.SetParent(Root, false);
@@ -191,6 +215,66 @@ namespace ProperTime.Ship
             _plumeCore.localScale = new Vector3(0.6f, len * 0.6f, 0.6f);
             _plumeMat.SetColor("_Color", new Color(1.2f, 0.55f, 0.25f) * (1.5f + 3f * throttle));
             _plumeCoreMat.SetColor("_Color", new Color(0.7f, 0.85f, 1.6f) * (2f + 6f * throttle));
+        }
+
+        /// <summary>
+        /// RCS 분사 표시. localThrust = 우주선이 가속되는 방향(우주선 좌표). 노즐은 반대쪽으로 가스를 뿜는다.
+        /// </summary>
+        public void SetRcs(Vector3 localThrust)
+        {
+            for (int i = 0; i < RcsNozzles.Length; i++)
+            {
+                float k = Vector3.Dot(-RcsNozzles[i].dir, localThrust);
+                _rcsPuffs[i].gameObject.SetActive(k > 0.2f);
+            }
+        }
+
+        /// <summary>
+        /// 승무원 표시 (주황색 우주복). 각자의 위치(우주선 기준 발 위치)·방향을 받는다. visible = false면 숨김 (1인칭인 나 자신).
+        /// </summary>
+        public void SetCrewPoses(IList<(Vector3 feet, float yaw, bool visible)> poses)
+        {
+            while (_crew.Count < poses.Count)
+            {
+                var body = Prim(Root, PrimitiveType.Capsule, "Crew", Vector3.zero, new Vector3(0.6f, 0.9f, 0.6f), Quaternion.identity, "accent");
+                Prim(body, PrimitiveType.Sphere, "Helmet", new Vector3(0, 0.75f, 0), new Vector3(1.1f, 0.55f, 1.1f), Quaternion.identity, "glass");
+                Prim(body, PrimitiveType.Cube, "Visor", new Vector3(0, 0.75f, 0.42f), new Vector3(0.7f, 0.25f, 0.2f), Quaternion.identity, "frame");
+                _crew.Add(body);
+            }
+            for (int i = 0; i < _crew.Count; i++)
+            {
+                bool on = i < poses.Count && poses[i].visible;
+                _crew[i].gameObject.SetActive(on);
+                if (!on) continue;
+                _crew[i].localPosition = poses[i].feet + new Vector3(0, 0.9f, 0); // 캡슐 중심 = 발 + 0.9 m
+                _crew[i].localRotation = Quaternion.Euler(0, poses[i].yaw, 0);
+            }
+        }
+
+        public void SetCrew(int count, int pilotSlot)
+        {
+            while (_crew.Count < count)
+            {
+                var body = Prim(Root, PrimitiveType.Capsule, "Crew", Vector3.zero, new Vector3(0.6f, 0.9f, 0.6f), Quaternion.identity, "accent");
+                Prim(body, PrimitiveType.Sphere, "Helmet", new Vector3(0, 0.75f, 0), new Vector3(1.1f, 0.55f, 1.1f), Quaternion.identity, "glass");
+                _crew.Add(body);
+            }
+            for (int i = 0; i < _crew.Count; i++)
+            {
+                bool on = i < count;
+                _crew[i].gameObject.SetActive(on);
+                if (!on) continue;
+                _crew[i].localPosition = i == pilotSlot ? new Vector3(0, 1.0f, 1.6f) : CrewSpot(i);
+            }
+        }
+
+        public Vector3 CrewWorldPosition(int i) => i < _crew.Count ? _crew[i].position + Root.up * 1.3f : Root.position;
+
+        private static Vector3 CrewSpot(int i)
+        {
+            Vector3[] spots = { new Vector3(-2.2f, 1.05f, 2.8f), new Vector3(2.2f, 1.05f, 2.8f), new Vector3(-3.4f, 1.05f, -1.2f),
+                                new Vector3(3.4f, 1.05f, -1.2f), new Vector3(0f, 1.05f, -3.6f), new Vector3(-3.4f, 1.05f, -3.6f) };
+            return spots[i % spots.Length];
         }
 
         /// <summary>갈고리 줄: 우주선(월드 원점)에서 target(월드)까지. null이면 숨김.</summary>

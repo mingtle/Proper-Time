@@ -39,29 +39,33 @@ namespace ProperTime.Tests
         }
 
         [Test]
-        public void LifeSupport_ConsumesNasaRatesPerDay()
+        public void Habitat_BreathesNasaRatePerDay_FoodAndWaterArePersonal()
         {
-            var s = new ShipSystems();
+            var s = new ShipSystems { CabinCrew = 1 };
             double o2 = s.Amount[Resource.Oxygen], food = s.Amount[Resource.Food], water = s.Amount[Resource.Water];
             s.Tick(86400, Space());
-            Assert.AreEqual(o2 - 0.84, s.Amount[Resource.Oxygen], 1e-6);
-            Assert.AreEqual(food - 1.0, s.Amount[Resource.Food], 1e-6);
-            Assert.AreEqual(water - 2.5, s.Amount[Resource.Water], 1e-6);
-            Assert.AreEqual(1.0, s.Health, 1e-9);
+            Assert.AreEqual(o2 - 0.84, s.Amount[Resource.Oxygen], 1e-6, "거주 모듈 안 1명 = 산소 0.84 kg/일");
+            Assert.AreEqual(food, s.Amount[Resource.Food], 1e-9, "식량은 각자 먹는다");
+            Assert.AreEqual(water, s.Amount[Resource.Water], 1e-9);
+
+            var deck = new ShipSystems { CabinCrew = 0 };
+            double o2b = deck.Amount[Resource.Oxygen];
+            deck.Tick(3600, Space());
+            Assert.AreEqual(o2b, deck.Amount[Resource.Oxygen], 1e-9, "모두 갑판(우주복)에 있으면 거주 모듈 공기를 안 쓴다");
         }
 
         [Test]
         public void NoOxygen_IsDeadlyWithinMinutes_ButCryosleepSlowsIt()
         {
-            var s = new ShipSystems();
-            s.Amount[Resource.Oxygen] = 0;
-            for (int i = 0; i < 300; i++) s.Tick(1, Space());
-            Assert.AreEqual(0, s.Health, 1e-9, "산소 없이 5분이면 사망");
+            var p = new ProperTime.Player.PlayerState();
+            var noAir = new ProperTime.Player.PlayerState.Conditions { InsidePressurized = true, CabinAirOut = true };
+            bool down = false;
+            for (int i = 0; i < 300; i++) down |= p.Tick(1, noAir);
+            Assert.IsTrue(down && p.Down, "산소 없이 4분이면 쓰러진다");
 
-            var sleeper = new ShipSystems();
-            sleeper.Amount[Resource.Oxygen] = 0;
-            for (int i = 0; i < 300; i++) sleeper.Tick(1, new ShipEnvironment { StarFlux = 1361, Cryosleep = true });
-            Assert.Greater(sleeper.Health, 0.9);
+            var sleeper = new ProperTime.Player.PlayerState();
+            for (int i = 0; i < 300; i++) sleeper.Tick(1, new ProperTime.Player.PlayerState.Conditions { CabinAirOut = true, Cryosleep = true });
+            Assert.Greater(sleeper.Health, 0.9, "동면 중에는 50배 느리다");
         }
 
         [Test]
@@ -87,8 +91,8 @@ namespace ProperTime.Tests
             double split = 1000 - s.Amount[Resource.Water];
             Assert.Greater(split, 80, "원자로 전력이면 시간당 약 90 kg 이상 분해");
             double after = s.Amount[Resource.Water] + s.Amount[Resource.Oxygen] + s.Amount[Resource.Hydrogen];
-            // 질량 보존 (승무원이 마신 물·숨쉰 산소만 빠짐)
-            Assert.AreEqual(before - 2.5 / 24 - 0.84 / 24, after, 0.01);
+            // 질량 보존 (거주 모듈에서 숨 쉰 산소만 빠짐)
+            Assert.AreEqual(before - 0.84 / 24, after, 0.01);
 
             var poor = new ShipSystems();
             poor.Amount[Resource.Metal] = 500;

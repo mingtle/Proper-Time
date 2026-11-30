@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using System.IO;
 using ProperTime.Core;
+using ProperTime.Game;
 using ProperTime.Physics;
 using ProperTime.Ship;
 using ProperTime.World;
@@ -14,14 +16,20 @@ namespace ProperTime.Demo
     /// 다른 천체 궤도: 얼음 조각(물)과 암석 파편(금속).
     /// 잔해는 우주선과 비슷한 궤도에 놓여 같은 중력을 받으며 천천히 멀어지거나 다가온다.
     /// 갈고리(F)로 250 m 안의 잔해를 끌어당겨 회수한다.
+    /// 멀티플레이: 생성·회수는 호스트만, 참가자는 ApplyRemote로 같은 잔해를 보여 준다.
     /// </summary>
     public sealed class DebrisField
     {
         public const double HookRange = 250;
         public const int MaxAlive = 5;
 
+        public enum Kind { Capsule = 0, Foil = 1, Metal = 2, Ice = 3, Rock = 4 }
+
         public sealed class Item
         {
+            public int Id;
+            public Kind Kind;
+            public float Size;
             public double3 Pos, Vel;
             public Transform Visual;
             public Vector3 Spin;
@@ -33,7 +41,11 @@ namespace ProperTime.Demo
         private readonly Material _metal, _foil, _ice, _rock, _capsule;
         private double _spawnTimer = 5;
         private DeterministicRandom _rng = new DeterministicRandom(0xDEB815);
+        private int _nextId = 1;
         public Item Hooked { get; private set; }
+        /// <summary>마지막으로 회수한 잔해 (알림용): 이름, 내용물 목록</summary>
+        public string LastHookedLabel;
+        public (Resource res, double kg)[] LastHookedContents;
         private double _hookTimer;
 
         public DebrisField(Material lit)
@@ -54,7 +66,7 @@ namespace ProperTime.Demo
         }
 
         /// <summary>
-        /// 매 스텝: 잔해 궤도 적분(기준 천체 중력), 생성·제거, 갈고리 처리. 회수한 자원은 ship에 더한다.
+        /// 매 스텝(호스트): 잔해 궤도 적분, 생성·제거, 갈고리 처리. 회수한 자원은 ship에 더한다.
         /// inOrbit = 우주선이 궤도 비행 중(착륙·항해·자동 조종 아님)
         /// </summary>
         public string Step(double dt, double time, double3 shipPos, double3 shipVel, CelestialBody reference,
@@ -63,7 +75,6 @@ namespace ProperTime.Demo
             string collected = null;
             if (!inOrbit || dt > 60) { if (Items.Count > 0) Clear(); return null; }
 
-            // 적분 (몇 초 단위면 충분히 정확)
             foreach (var it in Items)
             {
                 double remaining = dt;
@@ -75,7 +86,6 @@ namespace ProperTime.Demo
                 }
             }
 
-            // 갈고리: 2초에 걸쳐 끌어온 뒤 회수
             if (Hooked != null)
             {
                 _hookTimer -= dt;
@@ -83,19 +93,15 @@ namespace ProperTime.Demo
                 Hooked.Vel = shipVel;
                 if (_hookTimer <= 0)
                 {
-                    var parts = new List<string>();
-                    foreach (var (res, kg) in Hooked.Contents)
-                    {
-                        double got = ship.Add(res, kg);
-                        parts.Add($"{got:N0} kg {res}");
-                    }
-                    collected = $"Hooked {Hooked.Label}: " + string.Join(", ", parts);
+                    // 내용물은 갈고리를 던진 사람에게 간다 (호출한 쪽이 인벤토리에 넣는다)
+                    LastHookedLabel = Hooked.Label;
+                    LastHookedContents = Hooked.Contents;
+                    collected = Hooked.Label;
                     Remove(Hooked);
                     Hooked = null;
                 }
             }
 
-            // 멀어진 잔해 제거, 새 잔해 생성
             for (int i = Items.Count - 1; i >= 0; i--)
                 if (Items[i] != Hooked && math.distance(Items[i].Pos, shipPos) > 3000) Remove(Items[i]);
             _spawnTimer -= dt;
@@ -109,58 +115,78 @@ namespace ProperTime.Demo
 
         private void Spawn(double3 shipPos, double3 shipVel, bool earth)
         {
-            var it = new Item();
+            var it = new Item { Id = _nextId++ };
             // 우주선 주변 80~350 m, 상대 속도 0.3~1.5 m/s (거의 같은 궤도)
             double3 dir = math.normalize(new double3(_rng.Gaussian(), _rng.Gaussian(), _rng.Gaussian()));
             it.Pos = shipPos + dir * _rng.Range(80, 350);
             double3 drift = math.normalize(new double3(_rng.Gaussian(), _rng.Gaussian(), _rng.Gaussian()));
-            it.Vel = shipVel - dir * _rng.Range(0.2, 1.0) + drift * _rng.Range(0.1, 0.5); // 대체로 다가오는 쪽
-            it.Spin = new Vector3((float)_rng.Range(-30, 30), (float)_rng.Range(-30, 30), (float)_rng.Range(-30, 30));
+            it.Vel = shipVel - dir * _rng.Range(0.2, 1.0) + drift * _rng.Range(0.1, 0.5);
 
             double roll = _rng.NextDouble();
-            GameObject go;
             if (earth && roll < 0.3)
             {
-                it.Label = "supply capsule";
+                it.Kind = Kind.Capsule;
                 it.Contents = new[] { (Resource.Water, _rng.Range(15, 40)), (Resource.Food, _rng.Range(5, 15)), (Resource.Oxygen, _rng.Range(3, 8)) };
-                go = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-                go.transform.localScale = new Vector3(1.2f, 1.0f, 1.2f);
-                go.GetComponent<MeshRenderer>().sharedMaterial = _capsule;
             }
             else if (earth)
             {
-                it.Label = roll < 0.65 ? "satellite fragment" : "spent rocket stage piece";
+                it.Kind = roll < 0.65 ? Kind.Foil : Kind.Metal;
                 it.Contents = new[] { (Resource.Metal, _rng.Range(40, 140)) };
-                go = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                go.transform.localScale = new Vector3((float)_rng.Range(0.8, 2.2), (float)_rng.Range(0.4, 1.2), (float)_rng.Range(0.8, 2.5));
-                go.GetComponent<MeshRenderer>().sharedMaterial = roll < 0.65 ? _foil : _metal;
             }
             else if (roll < 0.55)
             {
-                it.Label = "ice chunk";
+                it.Kind = Kind.Ice;
                 it.Contents = new[] { (Resource.Water, _rng.Range(60, 200)) };
-                go = RockObject(_ice);
             }
             else
             {
-                it.Label = "rock fragment";
+                it.Kind = Kind.Rock;
                 it.Contents = new[] { (Resource.Metal, _rng.Range(40, 120)) };
-                go = RockObject(_rock);
             }
-            Object.Destroy(go.GetComponent<Collider>());
-            go.name = "Debris: " + it.Label;
-            it.Visual = go.transform;
+            it.Size = (float)_rng.Range(0.8, 1.8);
+            CreateVisual(it);
             Items.Add(it);
         }
 
-        private GameObject RockObject(Material m)
+        private static string LabelOf(Kind k) => k switch
         {
-            var go = new GameObject();
-            go.AddComponent<MeshFilter>().sharedMesh = MeshFactory.Rocks[_rng.RangeInt(0, 4)];
-            go.AddComponent<MeshRenderer>().sharedMaterial = m;
-            go.AddComponent<BoxCollider>();
-            go.transform.localScale = Vector3.one * (float)_rng.Range(0.8, 1.8);
-            return go;
+            Kind.Capsule => "supply capsule",
+            Kind.Foil => "satellite fragment",
+            Kind.Metal => "spent rocket stage piece",
+            Kind.Ice => "ice chunk",
+            _ => "rock fragment",
+        };
+
+        private void CreateVisual(Item it)
+        {
+            it.Label = LabelOf(it.Kind);
+            var rng = new DeterministicRandom((ulong)it.Id * 7919);
+            it.Spin = new Vector3((float)rng.Range(-30, 30), (float)rng.Range(-30, 30), (float)rng.Range(-30, 30));
+            GameObject go;
+            switch (it.Kind)
+            {
+                case Kind.Capsule:
+                    go = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                    go.transform.localScale = new Vector3(1.2f, 1.0f, 1.2f);
+                    go.GetComponent<MeshRenderer>().sharedMaterial = _capsule;
+                    break;
+                case Kind.Foil:
+                case Kind.Metal:
+                    go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    go.transform.localScale = new Vector3(it.Size * 1.2f, it.Size * 0.6f, it.Size * 1.4f);
+                    go.GetComponent<MeshRenderer>().sharedMaterial = it.Kind == Kind.Foil ? _foil : _metal;
+                    break;
+                default:
+                    go = new GameObject();
+                    go.AddComponent<MeshFilter>().sharedMesh = MeshFactory.Rocks[it.Id % 4];
+                    go.AddComponent<MeshRenderer>().sharedMaterial = it.Kind == Kind.Ice ? _ice : _rock;
+                    go.transform.localScale = Vector3.one * it.Size;
+                    break;
+            }
+            var col = go.GetComponent<Collider>();
+            if (col != null) Object.Destroy(col);
+            go.name = "Debris: " + it.Label;
+            it.Visual = go.transform;
         }
 
         private void Remove(Item it)
@@ -189,6 +215,52 @@ namespace ProperTime.Demo
             Hooked = it;
             _hookTimer = 2.0;
             return true;
+        }
+
+        // ---------------- 멀티플레이 동기화 ----------------
+
+        public void Write(BinaryWriter w)
+        {
+            w.Write(Items.Count);
+            foreach (var it in Items)
+            {
+                w.Write(it.Id); w.Write((byte)it.Kind); w.Write(it.Size);
+                WorldState.Write(w, it.Pos); WorldState.Write(w, it.Vel);
+            }
+            w.Write(Hooked?.Id ?? 0);
+        }
+
+        /// <summary>참가자: 호스트가 보낸 잔해 목록으로 맞춘다 (없어진 것 제거, 새것 생성, 위치 갱신)</summary>
+        public void ApplyRemote(BinaryReader r)
+        {
+            int n = r.ReadInt32();
+            var seen = new HashSet<int>();
+            for (int i = 0; i < n; i++)
+            {
+                int id = r.ReadInt32();
+                var kind = (Kind)r.ReadByte();
+                float size = r.ReadSingle();
+                double3 pos = WorldState.ReadDouble3(r), vel = WorldState.ReadDouble3(r);
+                seen.Add(id);
+                var it = Items.Find(x => x.Id == id);
+                if (it == null)
+                {
+                    it = new Item { Id = id, Kind = kind, Size = size };
+                    CreateVisual(it);
+                    Items.Add(it);
+                }
+                it.Pos = pos;
+                it.Vel = vel;
+            }
+            int hookedId = r.ReadInt32();
+            for (int i = Items.Count - 1; i >= 0; i--) if (!seen.Contains(Items[i].Id)) Remove(Items[i]);
+            Hooked = hookedId != 0 ? Items.Find(x => x.Id == hookedId) : null;
+        }
+
+        /// <summary>참가자: 스냅샷 사이에는 속도로 이어서 움직인다 (수 초 동안 중력 효과는 무시할 만큼 작다)</summary>
+        public void Extrapolate(double dt)
+        {
+            foreach (var it in Items) it.Pos += it.Vel * dt;
         }
 
         /// <summary>렌더링 (원점 = 우주선)</summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ProperTime.Core;
+using ProperTime.Game;
 using ProperTime.Physics;
 using ProperTime.Ship;
 using ProperTime.Universe;
@@ -166,23 +167,18 @@ namespace ProperTime.Demo
         {
             if (_gameOver || _won) return;
             _env = BuildEnvironment();
-            string pendingCause = _res.Health <= 0 ? _res.LastWarning : null; // 충돌 사망 원인은 Tick 전에 보존
+            CrewStep(dt);
             _res.Tick(dt, _env);
-            if (pendingCause != null) _res.LastWarning = pendingCause;
 
             // 잔해
             var reference = _system.FindDominantBody(_shipPos, _time);
             bool inOrbit = _landedOn == null && _autopilot == null && _cruise == null && !reference.IsStar;
             string got = _debris.Step(dt, _time, _shipPos, _shipVel, reference, _system.Bodies, inOrbit, _res,
                                       _currentStar.IsSun && reference.Name == "Earth");
-            if (got != null) { ShowMessage(got); _debrisHooked++; }
-
-            if (_res.Health <= 0)
+            if (got != null)
             {
-                _gameOver = true;
-                _deathCause = _res.LastWarning;
-                _warpIndex = 0;
-                _throttle = 0;
+                DistributeHook();
+                _debrisHooked++;
             }
             CheckVictory();
             UpdateObjectives(reference);
@@ -210,8 +206,8 @@ namespace ProperTime.Demo
             _objectivesProgress[3] |= _res.Amount[Resource.Water] >= 1000;
             _objectivesProgress[4] |= _res.Amount[Resource.Antimatter] >= 5000;
             _objectivesProgress[5] |= !_currentStar.IsSun;
-            _objectives.Add(($"Hook 3 pieces of orbital debris (F) — {Math.Min(_debrisHooked, 3)}/3", _objectivesProgress[0]));
-            _objectives.Add(("Build a Water recycler and an Electrolyzer (B)", _objectivesProgress[1]));
+            _objectives.Add((Loc.F("Hook 3 pieces of orbital debris (F) — {0}/3", Math.Min(_debrisHooked, 3)), _objectivesProgress[0]));
+            _objectives.Add(("Build a Water recycler and an Electrolyzer (hammer, slot 1)", _objectivesProgress[1]));
             _objectives.Add(("Fly to the Moon ([ ] + G) and land near a pole (lat > 75°)", _objectivesProgress[2]));
             _objectives.Add(("Mine ice (H) until you hold 1,000 kg of water", _objectivesProgress[3]));
             _objectives.Add(("Build an Antimatter trap; harvest 5 t near Jupiter or Saturn", _objectivesProgress[4]));
@@ -231,22 +227,10 @@ namespace ProperTime.Demo
 
         private void HandleGameInput(Keyboard kb)
         {
-            if (kb.bKey.wasPressedThisFrame) _buildMenu = !_buildMenu;
-            if (kb.hKey.wasPressedThisFrame)
-            {
-                if (_landedOn == null) ShowMessage("Land first to drill.");
-                else { _drilling = !_drilling; ShowMessage(_drilling ? "Drill ON — " + _siteInfo : "Drill off"); }
-            }
-            if (kb.fKey.wasPressedThisFrame)
-            {
-                if (_debris.TryHook(_shipPos)) ShowMessage("Hook out!");
-                else
-                {
-                    var n = _debris.Nearest(_shipPos, out double d);
-                    ShowMessage(n == null ? "No debris nearby" : $"Nearest debris {d:N0} m — hook reaches {DebrisField.HookRange:N0} m");
-                }
-            }
-            if (_landedOn == null) _drilling = false;
+            // 선원 일: 누구나 (호스트에게 명령으로 보낸다)
+            if (kb.hKey.wasPressedThisFrame) Issue(new Command { Type = Cmd.ToggleDrill });
+            if (kb.fKey.wasPressedThisFrame) Issue(new Command { Type = Cmd.Hook });
+            if (_landedOn == null && !IsClient) _drilling = false;
         }
 
         // ================= 연료 확인 =================
@@ -338,34 +322,35 @@ namespace ProperTime.Demo
                 GUI.Label(new Rect(box.x + 262, y, 170, 20), text, style);
                 y += 20;
             }
-            string Days(Resource r) { double d = _res.DaysLeft(r); return double.IsInfinity(d) ? "sustained" : d > 999 ? ">999 d" : $"{d:N1} d"; }
+            string Days(Resource r) { double d = _res.DaysLeft(r); return double.IsInfinity(d) ? Loc.T("sustained") : d > 999 ? ">999 d" : $"{d:N1} d"; }
 
-            var hp = _res.Health;
-            Bar("Health", hp, 1, $"{hp * 100:N0}%{(_cruise != null ? "  (cryosleep)" : "")}", hp > 0.5 ? new Color(0.3f, 0.9f, 0.4f) : new Color(1f, 0.3f, 0.2f));
-            Bar("Oxygen", _res.Amount[Resource.Oxygen], _res.Capacity(Resource.Oxygen), $"{_res.Amount[Resource.Oxygen]:N1} kg · {Days(Resource.Oxygen)}", new Color(0.5f, 0.8f, 1f));
-            Bar("Water", _res.Amount[Resource.Water], _res.Capacity(Resource.Water), $"{_res.Amount[Resource.Water]:N0} kg · {Days(Resource.Water)}", new Color(0.3f, 0.6f, 1f));
-            Bar("Food", _res.Amount[Resource.Food], _res.Capacity(Resource.Food), $"{_res.Amount[Resource.Food]:N1} kg · {Days(Resource.Food)}", new Color(0.9f, 0.7f, 0.3f));
-            Bar("Battery", _res.BatteryEnergy, _res.BatteryCapacity,
+            GUI.Label(new Rect(box.x + 10, y, 410, 20), Loc.T("SHIP STORAGE") + (_cruise != null ? "  " + Loc.T("(cryosleep)") : ""),
+                      new GUIStyle(style) { fontStyle = FontStyle.Bold });
+            y += 20;
+            Bar(Loc.T("Oxygen"), _res.Amount[Resource.Oxygen], _res.Capacity(Resource.Oxygen), $"{_res.Amount[Resource.Oxygen]:N1} kg · {Days(Resource.Oxygen)}", new Color(0.5f, 0.8f, 1f));
+            Bar(Loc.T("Water"), _res.Amount[Resource.Water], _res.Capacity(Resource.Water), $"{_res.Amount[Resource.Water]:N0} kg · {Days(Resource.Water)}", new Color(0.3f, 0.6f, 1f));
+            Bar(Loc.T("Food"), _res.Amount[Resource.Food], _res.Capacity(Resource.Food), $"{_res.Amount[Resource.Food]:N1} kg · {Days(Resource.Food)}", new Color(0.9f, 0.7f, 0.3f));
+            Bar(Loc.T("Battery"), _res.BatteryEnergy, _res.BatteryCapacity,
                 $"{_res.PowerGeneration / 1000:N1} kW in / {_res.PowerDemand / 1000:N1} kW load", new Color(1f, 0.9f, 0.3f));
-            Bar("Hydrogen", _res.Amount[Resource.Hydrogen], _res.Capacity(Resource.Hydrogen),
+            Bar(Loc.T("Hydrogen"), _res.Amount[Resource.Hydrogen], _res.Capacity(Resource.Hydrogen),
                 $"{_res.Amount[Resource.Hydrogen] / 1000:N2} t · Δv {_res.MainEngineDeltaV / 1000:N2} km/s", new Color(0.9f, 0.9f, 0.95f));
-            Bar("Antimatter", _res.Amount[Resource.Antimatter], _res.Capacity(Resource.Antimatter),
+            Bar(Loc.T("Antimatter"), _res.Amount[Resource.Antimatter], _res.Capacity(Resource.Antimatter),
                 $"{_res.Amount[Resource.Antimatter] / 1000:N2} t", new Color(0.8f, 0.4f, 1f));
-            Bar("Metal", _res.Amount[Resource.Metal], _res.Capacity(Resource.Metal), $"{_res.Amount[Resource.Metal]:N0} kg", new Color(0.7f, 0.7f, 0.7f));
+            Bar(Loc.T("Metal"), _res.Amount[Resource.Metal], _res.Capacity(Resource.Metal), $"{_res.Amount[Resource.Metal]:N0} kg", new Color(0.7f, 0.7f, 0.7f));
 
             y += 4;
             GUI.Label(new Rect(box.x + 10, y, 420, 20),
-                $"Mass {_res.TotalMass / 1000:N1} t (dry {_res.DryMass / 1000:N1} t) · solar flux {_env.StarFlux:N0} W/m²", style); y += 18;
-            string status = _env.InMagnetosphere ? $"In magnetosphere: harvesting antimatter ×{_env.MagnetosphereStrength:N2}" :
-                            _landedOn != null ? (_drilling ? "DRILLING · " : "Landed · H to drill · ") + _siteInfo :
+                Loc.F("Mass {0} t (dry {1} t) · solar flux {2} W/m²", (_res.TotalMass / 1000).ToString("N1"), (_res.DryMass / 1000).ToString("N1"), _env.StarFlux.ToString("N0")), style); y += 18;
+            string status = _env.InMagnetosphere ? Loc.F("In magnetosphere: harvesting antimatter ×{0}", _env.MagnetosphereStrength.ToString("N2")) :
+                            _landedOn != null ? Loc.T(_drilling ? "DRILLING · " : "Landed · H to drill · ") + _siteInfo :
                             "";
             GUI.Label(new Rect(box.x + 10, y, 420, 36), status, new GUIStyle(style) { wordWrap = true }); y += 36;
 
             var near = _debris.Nearest(_shipPos, out double dd);
             if (near != null)
                 GUI.Label(new Rect(box.x + 10, y, 420, 20),
-                    _debris.Hooked != null ? $"Reeling in {_debris.Hooked.Label}..." :
-                    $"Debris: {near.Label} {dd:N0} m {(dd <= DebrisField.HookRange ? "— press F to hook!" : "")}", style);
+                    _debris.Hooked != null ? Loc.F("Reeling in {0}...", Loc.T(_debris.Hooked.Label)) :
+                    Loc.F("Debris: {0} {1} m", Loc.T(near.Label), dd.ToString("N0")) + (dd <= DebrisField.HookRange ? Loc.T(" — press F to hook!") : ""), style);
 
             if (_res.LastWarning.Length > 0)
             {
@@ -374,17 +359,18 @@ namespace ProperTime.Demo
                 GUI.Label(new Rect(0, 100, Screen.width, 26), "!! " + _res.LastWarning, warn);
             }
 
-            // 목표
+            // 목표 (설정에서 숨길 수 있다)
+            if (!_settings.ShowObjectives) return;
             var obj = new Rect(Screen.width - 440, box.yMax + 6, 430, 148);
             Panel(obj);
             float oy = obj.y + 4;
-            GUI.Label(new Rect(obj.x + 10, oy, 400, 20), "OBJECTIVES", new GUIStyle(style) { fontStyle = FontStyle.Bold }); oy += 19;
+            GUI.Label(new Rect(obj.x + 10, oy, 400, 20), Loc.T("OBJECTIVES"), new GUIStyle(style) { fontStyle = FontStyle.Bold }); oy += 19;
             bool firstOpen = true;
             foreach (var (text, done) in _objectives)
             {
                 var s = new GUIStyle(style) { fontSize = 12 };
                 s.normal.textColor = done ? new Color(0.45f, 0.8f, 0.45f) : firstOpen ? new Color(1f, 0.9f, 0.5f) : new Color(0.65f, 0.65f, 0.7f);
-                GUI.Label(new Rect(obj.x + 10, oy, 420, 18), (done ? "[x] " : firstOpen ? " >  " : "    ") + text, s);
+                GUI.Label(new Rect(obj.x + 10, oy, 420, 18), (done ? "[x] " : firstOpen ? " >  " : "    ") + Loc.T(text), s);
                 if (!done) firstOpen = false;
                 oy += 17;
             }
@@ -396,20 +382,19 @@ namespace ProperTime.Demo
             var box = new Rect(Screen.width * 0.5f - 300, Screen.height * 0.5f - 230, 600, 460);
             Panel(box, 0.85f);
             var title = new GUIStyle(baseStyle) { fontSize = 17, fontStyle = FontStyle.Bold };
-            GUI.Label(new Rect(box.x + 14, box.y + 8, 560, 26), $"BUILD  —  metal {_res.Amount[Resource.Metal]:N0} kg  ·  free deck slots: {FreeSlots()}  (B to close)", title);
+            GUI.Label(new Rect(box.x + 14, box.y + 8, 560, 26), Loc.F("BUILD — metal {0} kg · free deck slots: {1}  (B to close)", _res.Amount[Resource.Metal].ToString("N0"), FreeSlots()), title);
             float y = box.y + 42;
             var btn = new GUIStyle(GUI.skin.button) { fontSize = 13, alignment = TextAnchor.MiddleLeft, wordWrap = true };
             foreach (var spec in ModuleSpec.All.Values)
             {
                 bool ok = _res.CanBuild(spec.Type, out string why);
                 int have = spec.Type == ModuleType.DeckPlate ? _res.DeckCells.Count : _res.Count(spec.Type);
-                string label = $"{spec.Name}  ({have})   {spec.MetalCost:N0} kg metal · +{spec.Mass / 1000:N1} t" +
-                               (spec.PowerDraw > 0 ? $" · {spec.PowerDraw / 1000:N0} kW" : "") + $"\n{spec.Description}" + (ok ? "" : $"   [{why}]");
+                string label = Loc.F("{0}  ({1})   {2} kg metal · +{3} t", Loc.T(spec.Name), have, spec.MetalCost.ToString("N0"), (spec.Mass / 1000).ToString("N1")) +
+                               (spec.PowerDraw > 0 ? $" · {spec.PowerDraw / 1000:N0} kW" : "") + "\n" + Loc.T(spec.Description) + (ok ? "" : $"   [{Loc.T(why)}]");
                 GUI.enabled = ok;
                 if (GUI.Button(new Rect(box.x + 12, y, box.width - 24, 44), label, btn))
                 {
-                    _res.Build(spec.Type);
-                    ShowMessage($"Built {spec.Name}");
+                    Issue(new Command { Type = Cmd.Build, I0 = (int)spec.Type });
                 }
                 GUI.enabled = true;
                 y += 46;
@@ -437,16 +422,15 @@ namespace ProperTime.Demo
             big.normal.textColor = _won ? new Color(0.5f, 1f, 0.6f) : new Color(1f, 0.4f, 0.3f);
             var mid = new GUIStyle(baseStyle) { fontSize = 17, alignment = TextAnchor.MiddleCenter };
             float cy = Screen.height * 0.5f;
-            GUI.Label(new Rect(0, cy - 120, Screen.width, 50), _won ? "A NEW HOME" : "THE RAFT IS SILENT", big);
+            GUI.Label(new Rect(0, cy - 120, Screen.width, 50), Loc.T(_won ? "A NEW HOME" : "THE RAFT IS SILENT"), big);
             double lyFromSun = math.distance(ObserverParsec, GalaxyModel.SunPositionParsec) * 3.26156;
             string stats =
-                (_won ? $"You landed on {_landedOn.Name}, a habitable-zone world with nitrogen air.\n"
-                      : $"Cause: {_deathCause}\n") +
-                $"Galaxy time elapsed: {_time / Constants.JulianYear:N2} years   ·   your own age gain: {_properTime / Constants.JulianYear:N2} years\n" +
-                $"Distance from the Sun: {lyFromSun:N2} light years   ·   raft: {_res.DeckCells.Count} deck plates, {_res.Modules.Count} modules";
+                (_won ? Loc.F("You landed on {0}, a habitable-zone world with nitrogen air.", _landedOn?.Name) : Loc.F("Cause: {0}", _deathCause)) + "\n" +
+                Loc.F("Galaxy time elapsed: {0} years   ·   your own age gain: {1} years", (_time / Constants.JulianYear).ToString("N2"), (_properTime / Constants.JulianYear).ToString("N2")) + "\n" +
+                Loc.F("Distance from the Sun: {0} light years   ·   raft: {1} deck plates, {2} modules", lyFromSun.ToString("N2"), _res.DeckCells.Count, _res.Modules.Count);
             GUI.Label(new Rect(0, cy - 50, Screen.width, 90), stats, mid);
-            if (GUI.Button(new Rect(Screen.width * 0.5f - 120, cy + 60, 240, 40), "Start over"))
-                SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+            if (GUI.Button(new Rect(Screen.width * 0.5f - 120, cy + 60, 240, 40), Loc.T(IsClient ? "Back to the main menu" : "Start over")))
+                LeaveToMenu("");
         }
     }
 }

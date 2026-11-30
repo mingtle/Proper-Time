@@ -23,6 +23,13 @@ namespace ProperTime.Physics
         public double EndTime => StartTime + Duration;
         public double3 EndPosition => _p1;
         public double3 EndVelocity => _v1;
+        public double3 StartPosition => _p0;
+        public double3 StartVelocity => _v0;
+
+        /// <summary>저장·동기화된 값으로 같은 경로를 다시 만든다</summary>
+        public static TransferPlan Restore(CelestialBody target, double t0, double duration, double orbitR, double aMax,
+                                           double3 p0, double3 v0, double3 p1, double3 v1) =>
+            new TransferPlan(target, t0, duration, orbitR, aMax, p0, v0, p1, v1);
 
         private TransferPlan(CelestialBody target, double t0, double T, double orbitR, double aMax,
                              double3 p0, double3 v0, double3 p1, double3 v1)

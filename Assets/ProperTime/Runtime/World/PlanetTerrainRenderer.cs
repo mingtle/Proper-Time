@@ -22,7 +22,10 @@ namespace ProperTime.World
     public sealed class PlanetTerrainRenderer : IDisposable
     {
         private const int Segments = 32;
-        private const double SplitFactor = 2.2;
+        /// <summary>LOD 분할 기준 (설정의 지형 디테일). 클수록 멀리까지 세밀하다</summary>
+        public static double SplitFactor = 2.2;
+        /// <summary>바위·나무 밀도 배율 (설정의 지형 디테일). 새로 만드는 조각부터 적용</summary>
+        public static float ScatterMultiplier = 1f;
         private const int MaxConcurrentBuilds = 12;
 
         private static readonly double3[] FaceNormals =
@@ -422,9 +425,9 @@ namespace ProperTime.World
                 lists[kind].Add(Matrix4x4.TRS(pos, rot, Vector3.one * (float)size));
             }
 
-            int rocks = rng.Poisson(_scatter.RockDensity * edgeKm * edgeKm);
+            int rocks = rng.Poisson(_scatter.RockDensity * ScatterMultiplier * edgeKm * edgeKm);
             for (int i = 0; i < rocks; i++) Place(rng.RangeInt(0, 4), 0.25, 3.0, 2.5);
-            int trees = rng.Poisson(_scatter.TreeDensity * edgeKm * edgeKm);
+            int trees = rng.Poisson(_scatter.TreeDensity * ScatterMultiplier * edgeKm * edgeKm);
             for (int i = 0; i < trees; i++) Place(4, 6, 22, 1.0);
 
             var result = new Matrix4x4[ScatterKinds][];

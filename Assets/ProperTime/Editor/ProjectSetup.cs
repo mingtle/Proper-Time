@@ -29,6 +29,7 @@ namespace ProperTime.Editor
             demo.starfieldMaterial = EnsureMaterial("Starfield", "ProperTime/Starfield", null);
             demo.mapPointMaterial = EnsureMaterial("MapPoint", "ProperTime/MapPoint", null);
             demo.plumeMaterial = EnsureMaterial("Plume", "ProperTime/Additive", null);
+            demo.ghostMaterial = EnsureMaterial("Ghost", "ProperTime/Ghost", null);
             EditorSceneManager.SaveScene(scene, DemoScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(DemoScenePath, true) };
             AssetDatabase.SaveAssets();
@@ -54,6 +55,9 @@ namespace ProperTime.Editor
                 options = BuildOptions.None,
             });
             var s = report.summary;
+            // 스팀 개발용 앱 ID (480). 스팀에서 실행할 때는 필요 없지만, exe를 직접 실행해도 스팀에 연결되게 한다
+            if (s.result == BuildResult.Succeeded && File.Exists("steam_appid.txt"))
+                File.Copy("steam_appid.txt", Path.Combine(Path.GetDirectoryName(s.outputPath), "steam_appid.txt"), true);
             Debug.Log($"[ProperTime] Build {s.result}: {s.outputPath} ({s.totalSize / (1024 * 1024)} MB, {s.totalErrors} errors)");
             if (Application.isBatchMode && s.result != BuildResult.Succeeded) EditorApplication.Exit(1);
         }
