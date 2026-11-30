@@ -84,7 +84,8 @@ namespace ProperTime.Demo
         // 명령줄 (테스트용)
         private bool _cmdHost, _cmdJoin, _cmdTest, _cmdTestSent, _cmdSteam, _cmdSettings;
         private Vector2? _cmdLook;
-        private bool _cmdSeat, _cmdSandbox, _cmdFloat, _cmdPause;
+        private bool _cmdSeat, _cmdSandbox, _cmdFloat, _cmdPause, _cmdKeepWindow;
+        private string _selfTest;
         private string _cmdJoinAddress, _cmdLoad;
 
         private bool IsClient => _net != null && !_net.IsHost;
@@ -119,6 +120,8 @@ namespace ProperTime.Demo
                     case "-sandbox": _cmdSandbox = true; break;
                     case "-float": _cmdFloat = true; break;
                     case "-pause": _cmdPause = true; break;
+                    case "-windowed": _cmdKeepWindow = true; break;
+                    case "-selftest": if (next != null) _selfTest = next; break;
                     case "-drone": _nextDrone = 2; break;
                     case "-tab": if (next != null && int.TryParse(next, out int tb)) { _invTab = tb; _storageOpen = true; } break;
                     case "-settings": if (next != null && int.TryParse(next, out int tab)) { _settingsTab = tab; _cmdSettings = true; } break;
@@ -144,7 +147,7 @@ namespace ProperTime.Demo
             var launchLobby = SteamService.Initialized ? SteamService.LaunchLobby() : CSteamID.Nil;
             if (s_pendingLobby != 0 && SteamService.Initialized) { var l = new CSteamID(s_pendingLobby); s_pendingLobby = 0; BeginSteamJoin(l); return; }
             if (launchLobby.IsValid()) { BeginSteamJoin(launchLobby); return; }
-            if (_cmdJoin) { BeginJoin(_cmdJoinAddress); return; }
+            if (_cmdJoin) { BeginJoin(_cmdJoinAddress); StartSelfTest(); return; }
             if (_cmdHost)
             {
                 WorldState loaded = null;
@@ -156,7 +159,8 @@ namespace ProperTime.Demo
                 BeginHost(loaded, _openToFriends);
                 return;
             }
-            if (args.Length <= 1 || (args.Length == 2 && args[1] == "-steam")) _menu = Menu.Main; // 일반 실행: 메인 메뉴
+            // 일반 실행: 메인 메뉴 (세션을 여는 인자가 없으면)
+            if (!Array.Exists(args, a => a == "-host" || a == "-join" || a == "-load" || a == "-landed" || a == "+connect_lobby")) _menu = Menu.Main;
         }
 
         private void BeginHost(WorldState loaded, bool openToFriends)
@@ -203,6 +207,7 @@ namespace ProperTime.Demo
             if (_cmdSeat) _seated = true;
             if (_cmdSandbox) Sandbox();
             if (_cmdPause) _menu = Menu.Pause;
+            StartSelfTest();
             if (_cmdFloat)
             {
                 _walker.Position = new Vector3(4.6f, ProperTime.Player.ShipLayout.DeckTop, 0.5f);

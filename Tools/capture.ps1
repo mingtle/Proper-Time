@@ -1,7 +1,9 @@
 # Launches the built demo with arguments, waits, and saves a screenshot of its window (PrintWindow,
 # so it works even when another window is on top).
 # Usage: powershell -File Tools/capture.ps1 -Name shot1 -GameArgs "-landed -pitch 10" [-WaitSec 10] [-Keep]
-param([string]$Name, [string]$GameArgs = "", [int]$WaitSec = 10, [switch]$Keep)
+param([string]$Name, [string]$GameArgs = "", [int]$WaitSec = 10, [switch]$Keep, [switch]$Native)
+# 기본: 1280x720 창으로 띄운다 (전체 화면이 사용자의 화면을 덮지 않게). -Native 이면 실제 기본 화면 설정 그대로
+if (-not $Native) { $GameArgs = ("$GameArgs -windowed -screen-fullscreen 0 -screen-width 1280 -screen-height 720").Trim() }
 Add-Type -AssemblyName System.Drawing
 if (-not ("WinCap" -as [type])) {
 Add-Type @"

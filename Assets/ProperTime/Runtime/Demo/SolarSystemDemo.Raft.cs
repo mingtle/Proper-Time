@@ -55,7 +55,7 @@ namespace ProperTime.Demo
             var st = StateOf(from);
             double3 dir = new double3(c.V.x, c.V.y, c.V.z) / 10000.0;
             double3 hand = _shipPos + WorldSpace.FromUnity(_model.Root.rotation * HandLocal(from));
-            _debris.Throw(hand, dir, c.D, _shipVel, st.Has(Resource.TitaniumHook), from);
+            _debris.Throw(hand, dir, c.D, _shipPos, _shipVel, st.Has(Resource.TitaniumHook), from);
         }
 
         private void RenderHook(double3 focus)

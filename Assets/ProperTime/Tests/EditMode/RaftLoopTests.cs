@@ -112,8 +112,8 @@ namespace ProperTime.Tests
                 var target = field.Items[0];
                 target.Pos = new double3(30, 0, 0);
                 target.Vel = double3.zero;
-                Assert.IsTrue(field.Throw(double3.zero, new double3(1, 0, 0), 1, double3.zero, false, 7));
-                Assert.IsFalse(field.Throw(double3.zero, new double3(1, 0, 0), 1, double3.zero, false, 7), "날아가는 중에는 다시 못 던진다");
+                Assert.IsTrue(field.Throw(double3.zero, new double3(1, 0, 0), 1, double3.zero, double3.zero, false, 7));
+                Assert.IsFalse(field.Throw(double3.zero, new double3(1, 0, 0), 1, double3.zero, double3.zero, false, 7), "날아가는 중에는 다시 못 던진다");
                 string got = null;
                 for (int i = 0; i < 400 && got == null; i++)
                     got = field.Step(0.05, 0, double3.zero, double3.zero, null, bodies, true, ship, true, looted);
@@ -123,7 +123,7 @@ namespace ProperTime.Tests
 
                 // 다른 잔해를 모두 치우고 빈 곳으로 던지면 줄 끝(60 m)에서 돌아온다
                 foreach (var it in field.Items) it.Pos = new double3(0, 0, -500);
-                Assert.IsTrue(field.Throw(double3.zero, new double3(0, 0, 1), 1, double3.zero, false, 7));
+                Assert.IsTrue(field.Throw(double3.zero, new double3(0, 0, 1), 1, double3.zero, double3.zero, false, 7));
                 for (int i = 0; i < 200 && field.State != ProperTime.Demo.DebrisField.HookState.Returning; i++)
                     field.Step(0.05, 0, double3.zero, double3.zero, null, bodies, true, ship, true, looted);
                 Assert.AreEqual(ProperTime.Demo.DebrisField.HookState.Returning, field.State);

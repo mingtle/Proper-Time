@@ -784,6 +784,7 @@ namespace ProperTime.Demo
 
         private void LateUpdate()
         {
+            SelfTestLateUpdate();
             double3 focus = _shipPos;
             WorldSpace.Origin = focus;
 

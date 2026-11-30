@@ -55,13 +55,20 @@ namespace ProperTime.Demo
             }
             AutosaveInterval = s.AutosaveMinutes > 0 ? s.AutosaveMinutes * 60f : float.PositiveInfinity;
 
-            if (Application.isEditor) return;
-            if (s.ResolutionWidth > 0 && s.ResolutionHeight > 0)
+            if (Application.isEditor || Array.IndexOf(Environment.GetCommandLineArgs(), "-windowed") >= 0) return; // 시험 캡처용: 창 그대로
+            var native = Screen.currentResolution;
+            int w = s.ResolutionWidth, h = s.ResolutionHeight;
+            if (w <= 0 || h <= 0)
             {
-                if (Screen.width != s.ResolutionWidth || Screen.height != s.ResolutionHeight || Screen.fullScreenMode != s.DisplayMode)
-                    Screen.SetResolution(s.ResolutionWidth, s.ResolutionHeight, s.DisplayMode);
+                if (s.DisplayMode == FullScreenMode.Windowed) { w = native.width * 4 / 5; h = native.height * 4 / 5; } // 창: 화면의 80%
+                else { w = native.width; h = native.height; }                                                  // 전체 화면: 모니터 해상도
             }
-            else if (Screen.fullScreenMode != s.DisplayMode) Screen.fullScreenMode = s.DisplayMode;
+            if (s.DisplayMode == FullScreenMode.Windowed) { w = Math.Min(w, native.width); h = Math.Min(h, native.height - 60); } // 화면보다 크지 않게
+            if (Screen.width != w || Screen.height != h || Screen.fullScreenMode != s.DisplayMode)
+            {
+                Screen.SetResolution(w, h, s.DisplayMode);
+                Debug.Log($"[ProperTime] Display {s.DisplayMode} {w}x{h} (monitor {native.width}x{native.height})");
+            }
         }
 
         /// <summary>한글이 나오는 UI 글꼴 (윈도우 기본 '맑은 고딕')</summary>

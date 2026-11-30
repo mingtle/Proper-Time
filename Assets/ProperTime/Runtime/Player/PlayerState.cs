@@ -29,6 +29,7 @@ namespace ProperTime.Player
         public const int SlotCount = 20;    // 단축 칸 + 가방 12칸
         public const double SuitO2Capacity = 0.84 / 24 * 8;   // 8시간분 [kg]
         public const double RespawnSeconds = 10;
+        public const double RespawnHealth = 0.5, ReviveHealth = 0.3; // 거주 모듈에서 깨어남 / 동료가 살려 줌 (체력으로 구분)
         public const double FoodPerKg = 1.0, WaterPerKg = 1.0 / 2.5; // 1 kg 먹으면 포만감 +100%, 물 1 kg = +40%
 
         public static double StackLimit(Resource r) => ItemInfo.Of(r).Stack;
@@ -189,7 +190,7 @@ namespace ProperTime.Player
         public void Respawn()
         {
             DownTimer = 0;
-            Health = 0.5;
+            Health = RespawnHealth;
             Food = Math.Max(Food, 0.5);
             Water = Math.Max(Water, 0.5);
             SuitO2 = SuitO2Capacity;

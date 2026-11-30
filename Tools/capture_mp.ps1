@@ -29,11 +29,11 @@ function Capture($proc, $name) {
     $bmp.Save($out); "saved $out"
 }
 
-$hostProc = Start-Process -FilePath $exe -ArgumentList "-host -bind 127.0.0.1 -name Captain -world MPTest -pitch 20 -yaw 30 -zoom 35 $HostArgs" -PassThru
+$hostProc = Start-Process -FilePath $exe -ArgumentList "-host -bind 127.0.0.1 -name Captain -world MPTest -pitch 20 -yaw 30 -zoom 35 -windowed -screen-fullscreen 0 -screen-width 1280 -screen-height 720 $HostArgs" -PassThru
 Start-Sleep -Seconds 8
 $procs = @()
 for ($i = 0; $i -lt $Clients; $i++) {
-    $procs += Start-Process -FilePath $exe -ArgumentList "-join 127.0.0.1 -name $($names[$i]) -pitch 20 -yaw 200 -zoom 35 $ClientArgs" -PassThru
+    $procs += Start-Process -FilePath $exe -ArgumentList "-join 127.0.0.1 -name $($names[$i]) -pitch 20 -yaw 200 -zoom 35 -windowed -screen-fullscreen 0 -screen-width 1280 -screen-height 720 $ClientArgs" -PassThru
     Start-Sleep -Seconds 2
 }
 Start-Sleep -Seconds $WaitSec

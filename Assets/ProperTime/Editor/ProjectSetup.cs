@@ -43,7 +43,8 @@ namespace ProperTime.Editor
         {
             CreateDemoScene();
             PlayerSettings.productName = "Proper Time"; // 창 제목·저장 폴더 이름
-            PlayerSettings.fullScreenMode = FullScreenMode.Windowed;
+            PlayerSettings.fullScreenMode = FullScreenMode.FullScreenWindow;
+            PlayerSettings.defaultIsNativeResolution = true;
             PlayerSettings.defaultScreenWidth = 1600;
             PlayerSettings.defaultScreenHeight = 900;
             PlayerSettings.resizableWindow = true;

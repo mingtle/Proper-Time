@@ -119,7 +119,7 @@ NavMeshSettings:
     debug:
       m_Flags: 0
   m_NavMeshData: {fileID: 0}
---- !u!1 &804134801
+--- !u!1 &1750175590
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -127,8 +127,8 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 804134803}
-  - component: {fileID: 804134802}
+  - component: {fileID: 1750175592}
+  - component: {fileID: 1750175591}
   m_Layer: 0
   m_Name: SolarSystemDemo
   m_TagString: Untagged
@@ -136,13 +136,13 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!114 &804134802
+--- !u!114 &1750175591
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 804134801}
+  m_GameObject: {fileID: 1750175590}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 1b936ddcce702d04b9afe601ded9c3c1, type: 3}
@@ -164,13 +164,13 @@ MonoBehaviour:
   starfieldRadiusParsec: 300
   starfieldMagnitudeLimit: 6.5
   milkyWayExposure: 0.25
---- !u!4 &804134803
+--- !u!4 &1750175592
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 804134801}
+  m_GameObject: {fileID: 1750175590}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
@@ -183,4 +183,4 @@ Transform:
 SceneRoots:
   m_ObjectHideFlags: 0
   m_Roots:
-  - {fileID: 804134803}
+  - {fileID: 1750175592}

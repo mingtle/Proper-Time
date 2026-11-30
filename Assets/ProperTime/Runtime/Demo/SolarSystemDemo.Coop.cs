@@ -62,7 +62,7 @@ namespace ProperTime.Demo
             if (_pulled.Contains(_localId)) _walker.Reel(DeckWalker.CrewPullSpeed, dt, layout);
             else if (kb.rKey.isPressed) _walker.Reel(DeckWalker.SelfReelSpeed, dt, layout);
             // 우주복 추진기
-            if (_walker.Floating && kb.spaceKey.isPressed && _cam != null) _walker.Thrust(_cam.transform.forward, dt);
+            if (_walker.Floating && kb.spaceKey.isPressed && _cam != null) _walker.Thrust(_model.Root.InverseTransformDirection(_cam.transform.forward), dt); // 걷기는 우주선 기준 좌표
 
             FindCoopTarget();
             if (_coopTarget < 0 || !kb.eKey.isPressed) { _holdTime = 0; return; }
@@ -152,7 +152,7 @@ namespace ProperTime.Demo
                     if (!_avatars.TryGetValue(c.I0, out var tp) || Vector3.Distance(me.Feet, tp.Feet) > 3.2f) return;
                     var target = StateOf(c.I0);
                     if (!target.Down) return;
-                    target.Health = 0.3; target.DownTimer = 0;
+                    target.Health = PlayerState.ReviveHealth; target.DownTimer = 0;
                     target.SuitO2 = Math.Max(target.SuitO2, PlayerState.SuitO2Capacity * 0.25);
                     ShowMessage("{0} revived {1}!", NameOf(from), NameOf(c.I0));
                     break;

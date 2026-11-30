@@ -93,20 +93,26 @@ namespace ProperTime.Demo
         public double3 HookPos, HookVel;
         public int HookOwner;
         private double _ropeMax = 60, _reelSpeed = 6;
+        private double3 _hookRel, _hookRelVel;
+        private bool _relInit;
         public const double BasicRope = 60, TitaniumRope = 110;
 
         /// <summary>
         /// 갈고리 던지기 (호스트). from = 던지는 손의 위치(월드), dir = 조준 방향, power 0~1 (F를 누른 시간).
         /// 던지는 속도 15~50 m/s, 줄 길이 60 m (티타늄 갈고리 110 m).
         /// </summary>
-        public bool Throw(double3 from, double3 dir, double power, double3 shipVel, bool titanium, int owner)
+        public bool Throw(double3 from, double3 dir, double power, double3 shipPos, double3 shipVel, bool titanium, int owner)
         {
             if (State != HookState.Idle || math.lengthsq(dir) < 1e-6) return false;
             _ropeMax = titanium ? TitaniumRope : BasicRope;
             _reelSpeed = titanium ? 12 : 6;
             State = HookState.Flying;
+            // 던지는 순간 우주선 기준 위치·속도로 기록 (궤도 속도 7.7 km/s라 한 프레임만 늦어도 100 m 넘게 어긋난다)
+            _hookRel = from - shipPos;
+            _hookRelVel = math.normalize(dir) * (20 + 45 * math.saturate(power));
+            _relInit = true;
             HookPos = from;
-            HookVel = shipVel + math.normalize(dir) * (15 + 35 * math.saturate(power));
+            HookVel = shipVel + math.normalize(dir) * (20 + 45 * math.saturate(power)); // 20~65 m/s
             HookOwner = owner;
             return true;
         }
@@ -134,18 +140,24 @@ namespace ProperTime.Demo
             switch (State)
             {
                 case HookState.Flying:
-                    HookPos += HookVel * dt;
+                    // 갈고리·잡힌 잔해는 우주선 기준 좌표로 움직인다 (둘 다 같은 궤도로 자유낙하하므로, 우주선에서 보면 직선)
+                    if (!_relInit) { _hookRel = HookPos - shipPos; _hookRelVel = HookVel - shipVel; _relInit = true; }
+                    _hookRel += _hookRelVel * dt;
+                    HookPos = shipPos + _hookRel;
+                    HookVel = shipVel + _hookRelVel;
                     foreach (var it in Items)
-                        if (math.distance(it.Pos, HookPos) < 1.6 + it.Size) { Hooked = it; State = HookState.Reeling; break; }
-                    if (State == HookState.Flying && math.distance(HookPos, shipPos) > _ropeMax) State = HookState.Returning;
+                        if (math.distance(it.Pos, HookPos) < 3.0 + it.Size) { Hooked = it; State = HookState.Reeling; _hookRel = it.Pos - shipPos; break; } // 갈고리 갈퀴가 넓게 걸린다
+                    if (State == HookState.Flying && math.length(_hookRel) > _ropeMax) State = HookState.Returning;
                     break;
                 case HookState.Reeling:
                     if (Hooked == null || !Items.Contains(Hooked)) { State = HookState.Returning; break; }
                     {
-                        double3 to = shipPos - Hooked.Pos;
-                        double d = math.length(to);
-                        Hooked.Vel = shipVel + to / math.max(d, 1e-6) * _reelSpeed;
-                        Hooked.Pos += (Hooked.Vel - shipVel) * dt + shipVel * dt;
+                        // 우주선 기준 위치를 계속 들고 간다 (절대 좌표로 다시 빼면 그 사이 우주선이 움직인 만큼 어긋난다)
+                        double d = math.length(_hookRel);
+                        double3 dirIn = -_hookRel / math.max(d, 1e-6);
+                        _hookRel += dirIn * math.min(_reelSpeed * dt, d);
+                        Hooked.Pos = shipPos + _hookRel;
+                        Hooked.Vel = shipVel + dirIn * _reelSpeed;
                         HookPos = Hooked.Pos;
                         HookVel = Hooked.Vel;
                         if (d < 5)
@@ -163,10 +175,11 @@ namespace ProperTime.Demo
                     break;
                 case HookState.Returning:
                 {
-                    double3 to = shipPos - HookPos;
-                    double d = math.length(to);
-                    HookVel = shipVel + to / math.max(d, 1e-6) * 30;
-                    HookPos += HookVel * dt;
+                    double d = math.length(_hookRel);
+                    double3 dirIn = -_hookRel / math.max(d, 1e-6);
+                    _hookRel += dirIn * math.min(30 * dt, d);
+                    HookPos = shipPos + _hookRel;
+                    HookVel = shipVel + dirIn * 30;
                     if (d < 4) State = HookState.Idle;
                     break;
                 }

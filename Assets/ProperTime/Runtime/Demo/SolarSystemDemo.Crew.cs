@@ -317,7 +317,8 @@ namespace ProperTime.Demo
         private void CheckRevive()
         {
             bool down = Me.Down;
-            if (_wasDown && !down)
+            // 시간이 다 돼 거주 모듈에서 깨어났을 때만 옮긴다 (동료가 살려 주면 그 자리에서 일어난다)
+            if (_wasDown && !down && Me.Health >= PlayerState.RespawnHealth - 1e-6)
             {
                 _seated = false;
                 _walker.Position = RespawnSpot();

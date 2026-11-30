@@ -16,7 +16,9 @@ namespace ProperTime.Game
         // 그래픽
         public int QualityLevel = -1;          // -1 = 프로젝트 기본
         public int ResolutionWidth, ResolutionHeight; // 0 = 현재 그대로
-        public FullScreenMode DisplayMode = FullScreenMode.Windowed;
+        public FullScreenMode DisplayMode = FullScreenMode.FullScreenWindow; // 기본: 테두리 없는 전체 화면 (모니터 해상도)
+        public int Version;                    // 설정 형식 (2: 기본 화면을 전체 화면으로 바꿈)
+        public const int CurrentVersion = 2;
         public bool VSync = true;
         public int FrameLimit = 0;             // 0 = 제한 없음
         public float RenderScale = 1f;         // 0.5 ~ 2
@@ -52,11 +54,18 @@ namespace ProperTime.Game
                 if (PlayerPrefs.HasKey(Key))
                 {
                     var s = JsonUtility.FromJson<GameSettings>(PlayerPrefs.GetString(Key));
-                    if (s != null) return s.Sanitize();
+                    if (s != null)
+                    {
+                        // 예전 기본값(1600×900 창)은 작은 노트북 화면보다 커서 잘렸다 → 한 번만 전체 화면으로 옮긴다
+                        if (s.Version < 2 && s.DisplayMode == FullScreenMode.Windowed && s.ResolutionWidth == 0)
+                            s.DisplayMode = FullScreenMode.FullScreenWindow;
+                        s.Version = CurrentVersion;
+                        return s.Sanitize();
+                    }
                 }
             }
             catch (Exception e) { Debug.LogWarning($"[ProperTime] Settings reset ({e.Message})"); }
-            return new GameSettings();
+            return new GameSettings { Version = CurrentVersion };
         }
 
         public void Save()
