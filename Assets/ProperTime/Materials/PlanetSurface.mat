@@ -1,0 +1,47 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!21 &2100000
+Material:
+  serializedVersion: 8
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: PlanetSurface
+  m_Shader: {fileID: 4800000, guid: b3057dd435064be4e932080a31cfe8f8, type: 3}
+  m_Parent: {fileID: 0}
+  m_ModifiedSerializedProperties: 0
+  m_ValidKeywords: []
+  m_InvalidKeywords: []
+  m_LightmapFlags: 4
+  m_EnableInstancingVariants: 0
+  m_DoubleSidedGI: 0
+  m_CustomRenderQueue: -1
+  stringTagMap: {}
+  disabledShaderPasses: []
+  m_LockedProperties: 
+  m_SavedProperties:
+    serializedVersion: 3
+    m_TexEnvs: []
+    m_Ints: []
+    m_Floats:
+    - _CloudCoverage: 0.5
+    - _IceLatitude: 0.82
+    - _NightLights: 0
+    - _NoiseScale: 1.6
+    - _SeaLevel: 0.53
+    - _Seed: 0
+    - _Specular: 0.5
+    - _Type: 0
+    m_Colors:
+    - _BandColorA: {r: 0.88, g: 0.8, b: 0.68, a: 1}
+    - _BandColorB: {r: 0.65, g: 0.45, b: 0.31999996, a: 1}
+    - _CloudColor: {r: 1, g: 1, b: 1, a: 1}
+    - _DryColor: {r: 0.72, g: 0.6, b: 0.39999998, a: 1}
+    - _LandHigh: {r: 0.32999998, g: 0.27999997, b: 0.19999996, a: 1}
+    - _LandLow: {r: 0.12999997, g: 0.26999995, b: 0.079999976, a: 1}
+    - _OceanDeep: {r: 0.01, g: 0.04, b: 0.13999996, a: 1}
+    - _OceanShallow: {r: 0.03, g: 0.15999997, b: 0.31999996, a: 1}
+    - _SnowColor: {r: 0.92, g: 0.94, b: 0.96999997, a: 1}
+  m_BuildTextureStacks: []
+  m_AllowLocking: 1

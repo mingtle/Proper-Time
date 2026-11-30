@@ -1,0 +1,22 @@
+# 줄바꿈을 저장소 안에서는 LF로 통일 (윈도우 작업 폴더에서는 git 설정에 따라 변환)
+* text=auto
+
+# Unity YAML 에셋: 텍스트로 비교·병합
+*.unity    text merge=unityyamlmerge
+*.prefab   text merge=unityyamlmerge
+*.asset    text merge=unityyamlmerge
+*.mat      text merge=unityyamlmerge
+*.meta     text
+
+# 바이너리
+*.png  binary
+*.jpg  binary
+*.psd  binary
+*.fbx  binary
+*.wav  binary
+*.mp3  binary
+*.ogg  binary
+*.ttf  binary
+*.otf  binary
+*.dll  binary
+*.exe  binary
