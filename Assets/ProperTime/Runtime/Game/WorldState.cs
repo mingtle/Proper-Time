@@ -12,7 +12,7 @@ namespace ProperTime.Game
     /// </summary>
     public sealed class WorldState
     {
-        public const int FormatVersion = 2; // 2: 승무원 개인 상태 추가 (1도 읽을 수 있다)
+        public const int FormatVersion = 3; // 2: 승무원 개인 상태 추가 (1도 읽을 수 있다)
 
         public string WorldName = "New World";
         public ulong GalaxySeed;
@@ -37,7 +37,7 @@ namespace ProperTime.Game
         public int TargetIndex;
 
         // 자원·모듈
-        public double[] Resources = new double[6];
+        public double[] Resources = new double[Enum.GetValues(typeof(ProperTime.Ship.Resource)).Length];
         public double Health = 1, Battery, DeltaVUsed;
         public List<int2> DeckCells = new List<int2>();
         public List<(int2 cell, int type)> Modules = new List<(int2, int)>();
@@ -59,11 +59,14 @@ namespace ProperTime.Game
         // 진행
         public bool Drilling;
         public int DebrisHooked;
-        public bool[] Objectives = new bool[7];
+        public bool[] Objectives = new bool[9];
         public bool GameOver, Won;
         public string DeathCause = "";
         public List<string> CrewNames = new List<string>();
         public List<ProperTime.Player.PlayerState> Crew = new List<ProperTime.Player.PlayerState>(); // 승무원 개인 상태 (이름별)
+        public List<int2> Broken = new List<int2>(); // 고장 난 모듈 칸
+        public List<string> Unlocked = new List<string>();   // 연구한 기술
+        public List<string> Looted = new List<string>();     // 이미 뒤진 버려진 정거장 (천체 이름)
 
         public void Write(BinaryWriter w)
         {
@@ -102,6 +105,11 @@ namespace ProperTime.Game
             w.Write(GameOver); w.Write(Won); w.Write(DeathCause ?? "");
             w.Write(CrewNames.Count); foreach (var n in CrewNames) w.Write(n ?? "");
             w.Write(Crew.Count); foreach (var p in Crew) p.Write(w);
+            w.Write(Broken.Count); foreach (var c in Broken) { w.Write(c.x); w.Write(c.y); }
+            // 형식 3: 가방 칸, 연구, 정거장
+            w.Write(Crew.Count); foreach (var p in Crew) p.WriteExtra(w);
+            w.Write(Unlocked.Count); foreach (var u in Unlocked) w.Write(u);
+            w.Write(Looted.Count); foreach (var l in Looted) w.Write(l);
         }
 
         public static WorldState Read(BinaryReader r)
@@ -119,7 +127,7 @@ namespace ProperTime.Game
                 TargetIndex = r.ReadInt32(),
             };
             int nr = r.ReadInt32();
-            s.Resources = new double[Math.Max(nr, 6)];
+            s.Resources = new double[Math.Max(nr, Enum.GetValues(typeof(ProperTime.Ship.Resource)).Length)];
             for (int i = 0; i < nr; i++) s.Resources[i] = r.ReadDouble();
             s.Health = r.ReadDouble(); s.Battery = r.ReadDouble(); s.DeltaVUsed = r.ReadDouble();
             int nc = r.ReadInt32();
@@ -145,7 +153,7 @@ namespace ProperTime.Game
 
             s.Drilling = r.ReadBoolean(); s.DebrisHooked = r.ReadInt32();
             int no = r.ReadInt32();
-            s.Objectives = new bool[Math.Max(no, 7)];
+            s.Objectives = new bool[Math.Max(no, 9)];
             for (int i = 0; i < no; i++) s.Objectives[i] = r.ReadBoolean();
             s.GameOver = r.ReadBoolean(); s.Won = r.ReadBoolean(); s.DeathCause = r.ReadString();
             int nn = r.ReadInt32();
@@ -154,6 +162,20 @@ namespace ProperTime.Game
             {
                 int ncrew = r.ReadInt32();
                 for (int i = 0; i < ncrew; i++) s.Crew.Add(ProperTime.Player.PlayerState.Read(r));
+            }
+            if (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                int nb = r.ReadInt32();
+                for (int i = 0; i < nb; i++) s.Broken.Add(new int2(r.ReadInt32(), r.ReadInt32()));
+            }
+            if (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                int ne = r.ReadInt32();
+                for (int i = 0; i < ne; i++) { if (i < s.Crew.Count) s.Crew[i].ReadExtra(r); else new ProperTime.Player.PlayerState().ReadExtra(r); }
+                int nu = r.ReadInt32();
+                for (int i = 0; i < nu; i++) s.Unlocked.Add(r.ReadString());
+                int nl = r.ReadInt32();
+                for (int i = 0; i < nl; i++) s.Looted.Add(r.ReadString());
             }
             return s;
         }

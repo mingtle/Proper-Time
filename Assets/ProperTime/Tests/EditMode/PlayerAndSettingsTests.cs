@@ -73,7 +73,7 @@ namespace ProperTime.Tests
         {
             var l = Deck(landed: true);
             var w = new DeckWalker { Position = new Vector3(4.6f, ShipLayout.DeckTop, 0f) };
-            Run(w, 0.3f, new Vector2(1, 0), new Vector3(0, -9.81f, 0), l);   // 가장자리까지 걷고
+            Run(w, 0.15f, new Vector2(1, 0), new Vector3(0, -9.81f, 0), l);  // 가장자리까지 걷고 (걷기 4.2 m/s)
             Run(w, 1.5f, Vector2.zero, new Vector3(0, -9.81f, 0), l);        // 떨어지기를 기다린다
             Assert.IsTrue(w.OnGround, "갑판 밖으로 떨어져 지면에 선다");
             Assert.AreEqual(l.GroundY, w.Position.y, 0.01f);

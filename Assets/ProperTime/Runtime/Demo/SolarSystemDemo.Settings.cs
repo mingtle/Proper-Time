@@ -1,4 +1,5 @@
 using System;
+using ProperTime.Audio;
 using System.Collections.Generic;
 using ProperTime.Game;
 using ProperTime.World;
@@ -77,139 +78,175 @@ namespace ProperTime.Demo
             _menu = Menu.Settings;
         }
 
+        private static string FormatPace(double minutes) =>
+            minutes >= 120 ? Loc.F("{0} h", (minutes / 60).ToString("0.#")) : Loc.F("{0} min", minutes.ToString("0"));
+
         // ---------------- 설정 화면 ----------------
 
         private void DrawSettings(GUIStyle baseStyle)
         {
+            EnsureUiKit();
+            var b = baseStyle;
             var s = _settings;
             bool changed = false;
-            float w = Mathf.Min(760, Screen.width - 40), h = Mathf.Min(620, Screen.height - 40);
+            float w = Mathf.Min(980, Screen.width - 60), h = Mathf.Min(640, Screen.height - 60);
             var box = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
-            Panel(box, 0.9f);
-            var title = new GUIStyle(baseStyle) { fontSize = 24, fontStyle = FontStyle.Bold };
-            GUI.Label(new Rect(box.x + 20, box.y + 14, 400, 34), Loc.T("SETTINGS"), title);
+            var inner = Card(box, b, Loc.T("SETTINGS"), "CFG");
 
-            string[] tabs = { Loc.T("Language"), Loc.T("Graphics"), Loc.T("Controls"), Loc.T("Game") };
-            _settingsTab = GUI.Toolbar(new Rect(box.x + 20, box.y + 56, w - 40, 32), _settingsTab, tabs, new GUIStyle(GUI.skin.button) { fontSize = 15 });
+            // 왼쪽 탭
+            string[] tabs = { Loc.T("Language"), Loc.T("Graphics"), Loc.T("Controls"), Loc.T("Game"), Loc.T("Audio") };
+            string[] nums = { "A", "B", "C", "D", "E" };
+            float tx = inner.x, ty = inner.y + 4, tw = 190;
+            for (int i = 0; i < tabs.Length; i++)
+            {
+                var r = new Rect(tx, ty + i * 50, tw, 42);
+                bool sel = i == _settingsTab, hover = r.Contains(Event.current.mousePosition);
+                Fill(r, sel ? UiAmber : hover ? new Color(1, 1, 1, 0.08f) : new Color(1, 1, 1, 0.03f), 8);
+                GUI.Label(new Rect(r.x + 14, r.y, 20, r.height), nums[i], Style(b, 12, sel ? new Color(0.12f, 0.09f, 0.03f) : UiAmber, TextAnchor.MiddleLeft, true));
+                GUI.Label(new Rect(r.x + 38, r.y, r.width - 40, r.height), tabs[i], Style(b, 15, sel ? new Color(0.12f, 0.09f, 0.03f) : UiCream, TextAnchor.MiddleLeft, true));
+                if (GUI.Button(r, GUIContent.none, GUIStyle.none) && !sel) { _settingsTab = i; Sfx(SoundId.Click, 0.5f); }
+            }
 
-            var label = new GUIStyle(baseStyle) { fontSize = 15 };
-            var btn = new GUIStyle(GUI.skin.button) { fontSize = 12 };
-            float x = box.x + 30, y = box.y + 106, lw = 230, cw = w - 60 - lw;
+            // 오른쪽 내용
+            float x = inner.x + tw + 30, y = inner.y + 4, cwid = inner.xMax - x;
+            float lw = Mathf.Min(220, cwid * 0.38f), ctl = cwid - lw;
+            Fill(new Rect(x - 16, inner.y, 1.5f, inner.height - 50), UiLine, 0);
 
-            void Row(string text) { GUI.Label(new Rect(x, y, lw, 28), Loc.T(text), label); }
+            void Row(string text)
+            {
+                GUI.Label(new Rect(x, y, lw, 34), Loc.T(text), Style(b, 14, UiCream, TextAnchor.MiddleLeft));
+                Fill(new Rect(x, y + 40, cwid, 1), new Color(1, 1, 1, 0.04f), 0);
+            }
             int Choice(string text, int value, string[] options)
             {
                 Row(text);
-                int v = GUI.Toolbar(new Rect(x + lw, y, cw, 28), value, options, btn);
-                y += 40;
+                int v = UiSegment(new Rect(x + lw, y + 2, ctl, 30), value, options);
+                y += 46;
                 if (v != value) changed = true;
                 return v;
             }
             bool Toggle(string text, bool value)
             {
                 Row(text);
-                bool v = GUI.Toggle(new Rect(x + lw, y + 4, cw, 24), value, "  " + Loc.T(value ? "On" : "Off"));
-                y += 40;
+                bool v = UiToggle(new Rect(x + lw, y + 5, 50, 24), value);
+                GUI.Label(new Rect(x + lw + 58, y, 100, 34), Loc.T(v ? "On" : "Off"), Style(b, 13, v ? UiTeal : UiMuted, TextAnchor.MiddleLeft, true));
+                y += 46;
                 if (v != value) changed = true;
                 return v;
             }
             float Slider(string text, float value, float min, float max, string shown)
             {
                 Row(text);
-                float v = GUI.HorizontalSlider(new Rect(x + lw, y + 9, cw - 90, 20), value, min, max);
-                GUI.Label(new Rect(x + lw + cw - 80, y, 80, 28), shown, label);
-                y += 40;
+                float v = UiSlider(new Rect(x + lw, y + 2, ctl - 80, 30), value, min, max);
+                GUI.Label(new Rect(x + lw + ctl - 70, y, 70, 34), shown, Style(b, 13, UiCream, TextAnchor.MiddleRight, true));
+                y += 46;
                 if (Math.Abs(v - value) > 1e-4f) changed = true;
                 return v;
+            }
+            void Note(string text, float hgt = 40)
+            {
+                var n = Style(b, 12, UiMuted, TextAnchor.UpperLeft); n.wordWrap = true;
+                GUI.Label(new Rect(x, y, cwid, hgt), text, n);
+                y += hgt;
             }
 
             switch (_settingsTab)
             {
-                case 0: // 언어
+                case 0:
                     s.Language = (Language)Choice("Language", (int)s.Language, new[] { "English", "한국어" });
-                    var note = new GUIStyle(label) { fontSize = 13, wordWrap = true };
-                    note.normal.textColor = new Color(0.7f, 0.75f, 0.8f);
-                    GUI.Label(new Rect(x, y, w - 60, 40), Loc.T("Units: metric (SI)"), note);
+                    Note(Loc.T("Units: metric (SI)"));
                     break;
 
-                case 1: // 그래픽
+                case 1:
                 {
                     var q = QualitySettings.names;
                     int curQ = s.QualityLevel >= 0 ? s.QualityLevel : QualitySettings.GetQualityLevel();
                     s.QualityLevel = Choice("Quality preset", curQ, q);
-
                     _resolutions ??= Screen.resolutions;
-                    var resNames = new List<string>();
                     var resList = new List<(int w, int h)>();
-                    foreach (var r in _resolutions)
-                    {
-                        if (resList.Exists(e => e.w == r.width && e.h == r.height)) continue;
-                        resList.Add((r.width, r.height));
-                    }
-                    if (resList.Count > 5) resList = resList.GetRange(resList.Count - 5, 5); // 큰 해상도 5개
+                    foreach (var r in _resolutions) if (!resList.Exists(e => e.w == r.width && e.h == r.height)) resList.Add((r.width, r.height));
+                    if (resList.Count > 4) resList = resList.GetRange(resList.Count - 4, 4);
+                    var resNames = new List<string>();
                     foreach (var r in resList) resNames.Add($"{r.w}×{r.h}");
-                    int curRes = resList.FindIndex(r => r.w == (s.ResolutionWidth > 0 ? s.ResolutionWidth : Screen.width)
-                                                      && r.h == (s.ResolutionHeight > 0 ? s.ResolutionHeight : Screen.height));
+                    int curRes = resList.FindIndex(r => r.w == (s.ResolutionWidth > 0 ? s.ResolutionWidth : Screen.width) && r.h == (s.ResolutionHeight > 0 ? s.ResolutionHeight : Screen.height));
                     if (resList.Count > 0)
                     {
                         int pick = Choice("Resolution", Math.Max(curRes, -1), resNames.ToArray());
                         if (pick >= 0 && pick != curRes) { s.ResolutionWidth = resList[pick].w; s.ResolutionHeight = resList[pick].h; }
                     }
                     var modes = new[] { FullScreenMode.ExclusiveFullScreen, FullScreenMode.FullScreenWindow, FullScreenMode.Windowed };
-                    int curMode = Math.Max(0, Array.IndexOf(modes, s.DisplayMode));
-                    s.DisplayMode = modes[Choice("Display mode", curMode, new[] { Loc.T("Fullscreen"), Loc.T("Borderless"), Loc.T("Windowed") })];
-                    s.VSync = Toggle("VSync", s.VSync);
+                    s.DisplayMode = modes[Choice("Display mode", Math.Max(0, Array.IndexOf(modes, s.DisplayMode)), new[] { Loc.T("Fullscreen"), Loc.T("Borderless"), Loc.T("Windowed") })];
                     var fl = new List<string>();
-                    foreach (int f in GameSettings.FrameLimits) fl.Add(f == 0 ? Loc.T("Unlimited") : f.ToString());
+                    foreach (int f in GameSettings.FrameLimits) fl.Add(f == 0 ? "∞" : f.ToString());
                     s.FrameLimit = GameSettings.FrameLimits[Choice("Frame limit", Array.IndexOf(GameSettings.FrameLimits, s.FrameLimit), fl.ToArray())];
                     s.RenderScale = Mathf.Round(Slider("Render scale", s.RenderScale, 0.5f, 2f, $"{s.RenderScale * 100:0}%") * 20f) / 20f;
-                    s.Shadows = Toggle("Shadows", s.Shadows);
-                    s.Bloom = Toggle("Bloom", s.Bloom);
                     s.FieldOfView = Mathf.Round(Slider("Field of view", s.FieldOfView, 50f, 100f, $"{s.FieldOfView:0}°"));
                     s.TerrainDetail = Choice("Terrain detail", s.TerrainDetail, new[] { Loc.T("Low"), Loc.T("Medium"), Loc.T("High") });
                     s.StarDensity = Choice("Stars in the sky", s.StarDensity, new[] { Loc.T("Fewer"), Loc.T("Naked eye"), Loc.T("More") });
+                    // 켜기/끄기 셋은 한 줄에
+                    Row("Visual effects");
+                    float ex = x + lw;
+                    foreach (var (name, get, set) in new (string, Func<bool>, Action<bool>)[]
+                    {
+                        ("VSync", () => s.VSync, v => s.VSync = v), ("Shadows", () => s.Shadows, v => s.Shadows = v), ("Bloom", () => s.Bloom, v => s.Bloom = v),
+                    })
+                    {
+                        bool v0 = get();
+                        bool v1 = UiToggle(new Rect(ex, y + 5, 50, 24), v0);
+                        GUI.Label(new Rect(ex + 54, y, 90, 34), Loc.T(name), Style(b, 12, UiCream, TextAnchor.MiddleLeft));
+                        if (v1 != v0) { set(v1); changed = true; }
+                        ex += Mathf.Max(130, ctl / 3);
+                    }
+                    y += 46;
                     break;
                 }
 
-                case 2: // 조작
+                case 2:
                 {
                     s.MouseSensitivity = Mathf.Round(Slider("Mouse sensitivity", s.MouseSensitivity, 0.2f, 3f, $"{s.MouseSensitivity:0.0}×") * 10f) / 10f;
                     s.InvertY = Toggle("Invert mouse Y", s.InvertY);
-                    Row("Keys");
-                    y += 30;
-                    var keys = new GUIStyle(label) { fontSize = 14, wordWrap = true };
-                    keys.normal.textColor = new Color(0.82f, 0.86f, 0.92f);
-                    foreach (var line in new[]
+                    (string k, string what)[] keys =
                     {
-                        "On foot: WASD move · Shift run · Space jump · mouse look · E use · C outside view · 1–8 hotbar · Tab inventory",
-                        "At the helm: W/S A/D tilt · Q/E spin · Shift/Ctrl throttle · Z full · X cut · V stand up",
-                        "RCS: I/K J/L U/O · SAS: T, 1–8 · target [ ] · autopilot G · warp . ,",
-                        "Crew: F hook · H drill · M galaxy map · Esc menu · hammer (slot 1): LMB build, RMB take down, wheel change",
-                    })
+                        ("WASD", "Walk"), ("Shift", "Run"), ("Space", "Jump · suit thruster when floating"), ("E", "Use · help a crewmate (hold)"),
+                        ("F", "Hold and release to throw the hook"), ("R", "Reel in your lifeline"), ("Tab", "Pack, crafting and research"),
+                        ("1–8", "Hotbar (1 = hammer)"), ("M3", "Ping a spot for your crew"), ("M", "Galaxy map"), ("C", "Outside view"), ("F1", "Controls"),
+                    };
+                    float colW = cwid * 0.5f;
+                    for (int i = 0; i < keys.Length; i++)
                     {
-                        GUI.Label(new Rect(x + 10, y, w - 80, 44), Loc.T(line), keys);
-                        y += 46;
+                        float kx = x + (i % 2) * colW, ky = y + (i / 2) * 36;
+                        KeyCap(new Rect(kx, ky + 3, 58, 26), keys[i].k);
+                        GUI.Label(new Rect(kx + 68, ky, colW - 72, 32), Loc.T(keys[i].what), Style(b, 12, UiCream, TextAnchor.MiddleLeft));
                     }
+                    y += (keys.Length + 1) / 2 * 36;
                     break;
                 }
 
-                case 3: // 게임
+                case 3:
                 {
                     s.ShowHelp = Toggle("Show controls help", s.ShowHelp);
                     s.ShowObjectives = Toggle("Show objectives", s.ShowObjectives);
+                    s.Tutorial = Toggle("Tutorial hints", s.Tutorial);
                     var au = new List<string>();
-                    foreach (int m in GameSettings.AutosaveChoices) au.Add(m == 0 ? Loc.T("Off") : Loc.F("Every {0} min", m));
+                    foreach (int m in GameSettings.AutosaveChoices) au.Add(m == 0 ? Loc.T("Off") : Loc.F("{0} min", m));
                     s.AutosaveMinutes = GameSettings.AutosaveChoices[Choice("Autosave (host)", Array.IndexOf(GameSettings.AutosaveChoices, s.AutosaveMinutes), au.ToArray())];
+                    s.SurvivalPace = Choice("Survival pace (host)", s.SurvivalPace, new[] { Loc.T("Realistic ×1"), "×6", Loc.T("Adventure ×24"), Loc.T("Hard ×60") });
+                    Note(Loc.F("Body clock: one day of hunger and thirst takes {0}; the suit lasts {1}.", FormatPace(24 * 60 / s.Pace), FormatPace(8 * 60 / s.Pace)));
                     break;
                 }
+
+                case 4:
+                    s.MasterVolume = Mathf.Round(Slider("Master volume", s.MasterVolume, 0f, 1f, $"{s.MasterVolume * 100:0}%") * 20f) / 20f;
+                    s.MusicVolume = Mathf.Round(Slider("Music", s.MusicVolume, 0f, 1f, $"{s.MusicVolume * 100:0}%") * 20f) / 20f;
+                    s.EffectsVolume = Mathf.Round(Slider("Effects", s.EffectsVolume, 0f, 1f, $"{s.EffectsVolume * 100:0}%") * 20f) / 20f;
+                    Note(Loc.T("Space is silent: what you hear travels through your boots and the hull. All sounds are synthesized by the game."), 60);
+                    break;
             }
 
             if (changed) { ApplySettings(); s.Save(); }
 
-            var foot = new GUIStyle(label) { fontSize = 12 };
-            foot.normal.textColor = new Color(0.6f, 0.65f, 0.7f);
-            GUI.Label(new Rect(box.x + 20, box.yMax - 40, 400, 24), Loc.T("Settings are saved on this PC."), foot);
-            if (GUI.Button(new Rect(box.xMax - 180, box.yMax - 48, 160, 34), Loc.T("Back"), btn))
+            GUI.Label(new Rect(inner.x, inner.yMax - 40, 400, 40), Loc.T("Settings are saved on this PC."), Style(b, 12, UiMuted, TextAnchor.MiddleLeft));
+            if (UiButton(new Rect(inner.xMax - 180, inner.yMax - 46, 180, 44), b, Loc.T("Back"), Btn.Primary))
             {
                 s.Save();
                 _menu = _settingsReturn;

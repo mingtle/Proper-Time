@@ -32,10 +32,15 @@ namespace ProperTime.Game
         public bool ShowHelp = true;
         public bool ShowObjectives = true;
         public int AutosaveMinutes = 5;        // 0 = 끔
+        public int SurvivalPace = 2;           // PaceChoices 번호 (호스트 설정이 적용된다)
+        public bool Tutorial = true;
+        public float MasterVolume = 0.8f, MusicVolume = 0.5f, EffectsVolume = 0.8f;
         public string PlayerName = "";
 
         public static readonly int[] FrameLimits = { 0, 30, 60, 120, 144, 240 };
         public static readonly int[] AutosaveChoices = { 0, 1, 5, 10 };
+        public static readonly double[] PaceChoices = { 1, 6, 24, 60 };
+        public double Pace => PaceChoices[Mathf.Clamp(SurvivalPace, 0, PaceChoices.Length - 1)];
         public static readonly double[] StarMagnitudes = { 5.5, 6.5, 7.5 };
         public static readonly double[] TerrainSplit = { 1.5, 2.2, 3.2 };
         public static readonly float[] ScatterMultiplier = { 0.4f, 1f, 1.6f };
@@ -66,6 +71,8 @@ namespace ProperTime.Game
             FieldOfView = Mathf.Clamp(FieldOfView, 50f, 100f);
             MouseSensitivity = Mathf.Clamp(MouseSensitivity, 0.2f, 3f);
             TerrainDetail = Mathf.Clamp(TerrainDetail, 0, 2);
+            SurvivalPace = Mathf.Clamp(SurvivalPace, 0, PaceChoices.Length - 1);
+            MasterVolume = Mathf.Clamp01(MasterVolume); MusicVolume = Mathf.Clamp01(MusicVolume); EffectsVolume = Mathf.Clamp01(EffectsVolume);
             StarDensity = Mathf.Clamp(StarDensity, 0, 2);
             if (Array.IndexOf(FrameLimits, FrameLimit) < 0) FrameLimit = 0;
             if (Array.IndexOf(AutosaveChoices, AutosaveMinutes) < 0) AutosaveMinutes = 5;

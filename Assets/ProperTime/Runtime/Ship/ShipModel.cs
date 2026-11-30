@@ -68,23 +68,42 @@ namespace ProperTime.Ship
             if (_mats.TryGetValue(key, out var m)) return m;
             (Color c, float smooth, float metal) = key switch
             {
-                "deckA" => (new Color(0.55f, 0.42f, 0.28f), 0.15f, 0f),
-                "deckB" => (new Color(0.48f, 0.36f, 0.24f), 0.15f, 0f),
+                "deckA" => (new Color(0.46f, 0.49f, 0.53f), 0.35f, 0.6f),
+                "deckB" => (new Color(0.40f, 0.43f, 0.47f), 0.35f, 0.6f),
+                "hazard" => (new Color(0.95f, 0.75f, 0.1f), 0.3f, 0f),
+                "radiator" => (new Color(0.95f, 0.96f, 0.97f), 0.6f, 0.1f),
+                "tank" => (new Color(0.9f, 0.55f, 0.2f), 0.35f, 0f),
+                "window" => (new Color(0.3f, 0.75f, 0.95f), 0.95f, 0.1f),
+                "navred" => (new Color(1f, 0.15f, 0.1f), 0.9f, 0f),
+                "navgreen" => (new Color(0.15f, 1f, 0.3f), 0.9f, 0f),
+                "wood" => (new Color(0.55f, 0.4f, 0.26f), 0.25f, 0f),
+                "warmlight" => (new Color(1f, 0.85f, 0.6f), 0.9f, 0f),
                 "frame" => (new Color(0.22f, 0.23f, 0.25f), 0.5f, 0.8f),
                 "hull" => (new Color(0.86f, 0.87f, 0.88f), 0.45f, 0f),
-                "accent" => (new Color(0.95f, 0.45f, 0.1f), 0.4f, 0f),
+                "accent" => (new Color(0.1f, 0.72f, 0.78f), 0.45f, 0.2f),
                 "glass" => (new Color(0.05f, 0.12f, 0.2f), 0.95f, 0.2f),
                 "engine" => (new Color(0.18f, 0.17f, 0.17f), 0.6f, 0.9f),
                 "solar" => (new Color(0.06f, 0.1f, 0.3f), 0.8f, 0.3f),
                 "green" => (new Color(0.2f, 0.6f, 0.15f), 0.3f, 0f),
                 "battery" => (new Color(0.25f, 0.4f, 0.3f), 0.4f, 0.3f),
                 "purple" => (new Color(0.45f, 0.2f, 0.7f), 0.7f, 0.5f),
+                "burnt" => (new Color(0.05f, 0.04f, 0.04f), 0.1f, 0f),
+                "suit" => (new Color(0.92f, 0.92f, 0.9f), 0.35f, 0f),
+                "visor" => (new Color(0.75f, 0.55f, 0.15f), 0.95f, 1f),
+                "hatch" => (new Color(0.32f, 0.34f, 0.38f), 0.5f, 0.6f),
+                "light" => (new Color(0.6f, 0.9f, 1f), 0.9f, 0f),
+                "alarm" => (new Color(1f, 0.1f, 0.05f), 0.9f, 0f),
                 _ => (Color.gray, 0.3f, 0f),
             };
             m = new Material(_lit) { color = c };
             m.SetFloat("_Smoothness", smooth);
             m.SetFloat("_Metallic", metal);
             if (key == "engine") m.SetFloat("_Cull", 0f); // 노즐 안쪽도 보이도록 양면
+            if (key == "light" || key == "navred" || key == "navgreen" || key == "window" || key == "alarm" || key == "warmlight")
+            {
+                m.EnableKeyword("_EMISSION");
+                m.SetColor("_EmissionColor", c * 2.2f);
+            }
             m.enableInstancing = true;
             _mats[key] = m;
             return m;
@@ -95,22 +114,72 @@ namespace ProperTime.Ship
         private void BuildCore()
         {
             var root = Root;
-            Box(root, "Habitat", new Vector3(0, 1.45f, -0.6f), new Vector3(3.6f, 2.6f, 3.6f), "hull");
-            Box(root, "Habitat Stripe", new Vector3(0, 1.45f, -0.6f), new Vector3(3.65f, 0.35f, 3.65f), "accent");
-            Prim(root, PrimitiveType.Sphere, "Cockpit", new Vector3(0, 1.4f, 1.6f), new Vector3(2.4f, 1.9f, 2.0f), Quaternion.identity, "glass");
-            Prim(root, PrimitiveType.Cylinder, "Mast", new Vector3(-1.2f, 3.6f, -1.6f), new Vector3(0.12f, 0.9f, 0.12f), Quaternion.identity, "frame");
-            Prim(root, PrimitiveType.Sphere, "Dish", new Vector3(-1.2f, 4.5f, -1.6f), new Vector3(1.4f, 0.3f, 1.4f), Quaternion.Euler(20, 0, 0), "hull");
-
-            foreach (float s in new[] { -1f, 1f })
+            // ---- 거주 모듈: 눕힌 원통 + 둥근 끝 (우주정거장 모듈 모양) ----
+            Vector3 hab = new Vector3(0, 1.5f, -0.7f);
+            Prim(root, PrimitiveType.Capsule, "Habitat", hab, new Vector3(2.7f, 2.4f, 2.7f), Quaternion.Euler(0, 0, 90), "hull");
+            foreach (float sx in new[] { -1f, 1f })
             {
-                Box(root, "Solar Arm", new Vector3(s * 6.2f, 0.4f, 0), new Vector3(2.4f, 0.15f, 0.15f), "frame");
-                Box(root, "Solar Panel", new Vector3(s * 9.5f, 0.4f, 0), new Vector3(4.6f, 0.06f, 2.6f), "solar");
-                Box(root, "Solar Frame", new Vector3(s * 9.5f, 0.4f, 0), new Vector3(4.7f, 0.04f, 2.7f), "hull");
+                Prim(root, PrimitiveType.Cylinder, "Habitat Ring", hab + new Vector3(sx * 1.05f, 0, 0), new Vector3(2.82f, 0.09f, 2.82f), Quaternion.Euler(0, 0, 90), "accent");
+                Prim(root, PrimitiveType.Cylinder, "Docking Port", hab + new Vector3(sx * 2.42f, 0, 0), new Vector3(0.9f, 0.08f, 0.9f), Quaternion.Euler(0, 0, 90), "frame");
+                // 둥근 창 (앞쪽)
+                Prim(root, PrimitiveType.Cylinder, "Porthole", hab + new Vector3(sx * 0.55f, 0.25f, 1.33f), new Vector3(0.55f, 0.03f, 0.55f), Quaternion.Euler(90, 0, 0), "window");
+                Prim(root, PrimitiveType.Cylinder, "Porthole Rim", hab + new Vector3(sx * 0.55f, 0.25f, 1.31f), new Vector3(0.68f, 0.02f, 0.68f), Quaternion.Euler(90, 0, 0), "frame");
+                // 받침대
+                Box(root, "Habitat Saddle", new Vector3(sx * 1.2f, 0.35f, -0.7f), new Vector3(0.35f, 0.5f, 2.2f), "frame");
+                // 방열판 (거주 모듈 옆으로 펼친 흰 판)
+                Box(root, "Radiator", hab + new Vector3(sx * 2.75f, 0.7f, 0), new Vector3(0.05f, 1.2f, 2.0f), "radiator", Quaternion.Euler(0, 0, sx * -20));
+            }
+            // 문 (뒤쪽, 저장고·우주복 산소)
+            Vector3 door = new Vector3(0, 1.25f, -2.06f);
+            Box(root, "Hatch Frame", door, new Vector3(1.25f, 1.9f, 0.12f), "frame");
+            Box(root, "Hatch", door + new Vector3(0, 0, -0.05f), new Vector3(1.0f, 1.65f, 0.06f), "hatch");
+            Prim(root, PrimitiveType.Cylinder, "Hatch Wheel", door + new Vector3(0, 0.05f, -0.11f), new Vector3(0.42f, 0.03f, 0.42f), Quaternion.Euler(90, 0, 0), "frame");
+            Prim(root, PrimitiveType.Sphere, "Door Light", door + new Vector3(0, 1.1f, -0.02f), Vector3.one * 0.16f, Quaternion.identity, "light");
+            Box(root, "Door Plate", new Vector3(0, 0.17f, -2.4f), new Vector3(1.4f, 0.04f, 0.6f), "hazard");
+
+            // ---- 조종석: 받침 위의 유리 돔 ----
+            Vector3 pod = new Vector3(0, 0, 1.6f);
+            Prim(root, PrimitiveType.Cylinder, "Cockpit Base", pod + new Vector3(0, 0.45f, 0), new Vector3(2.1f, 0.3f, 2.1f), Quaternion.identity, "hull");
+            Prim(root, PrimitiveType.Cylinder, "Cockpit Ring", pod + new Vector3(0, 0.78f, 0), new Vector3(2.16f, 0.05f, 2.16f), Quaternion.identity, "accent");
+            Prim(root, PrimitiveType.Sphere, "Cockpit", pod + new Vector3(0, 0.95f, 0), new Vector3(2.0f, 1.9f, 2.0f), Quaternion.identity, "glass");
+            Prim(root, PrimitiveType.Sphere, "Nose Light", pod + new Vector3(0, 0.55f, 1.06f), Vector3.one * 0.18f, Quaternion.identity, "light");
+            Box(root, "Cockpit Tunnel", new Vector3(0, 1.0f, 0.55f), new Vector3(1.0f, 1.0f, 0.6f), "hull");
+
+            // ---- 위: 기둥 + 태양전지 날개 + 안테나 ----
+            Prim(root, PrimitiveType.Cylinder, "Mast", new Vector3(0, 3.6f, -0.7f), new Vector3(0.18f, 0.8f, 0.18f), Quaternion.identity, "frame");
+            Box(root, "Solar Boom", new Vector3(0, 4.4f, -0.7f), new Vector3(9.5f, 0.12f, 0.12f), "frame");
+            foreach (float sx in new[] { -1f, 1f })
+                for (int k = 0; k < 2; k++)
+                {
+                    float x = sx * (2.3f + k * 2.35f);
+                    Box(root, "Solar Panel", new Vector3(x, 4.4f, -0.7f), new Vector3(2.2f, 0.05f, 2.6f), "solar", Quaternion.Euler(18, 0, 0));
+                    Box(root, "Solar Frame", new Vector3(x, 4.39f, -0.7f), new Vector3(2.28f, 0.04f, 2.68f), "frame", Quaternion.Euler(18, 0, 0));
+                }
+            Prim(root, PrimitiveType.Cylinder, "Antenna Mast", new Vector3(0, 5.0f, -0.7f), new Vector3(0.07f, 0.55f, 0.07f), Quaternion.identity, "frame");
+            Prim(root, PrimitiveType.Sphere, "Dish", new Vector3(0, 5.55f, -0.7f), new Vector3(1.1f, 0.22f, 1.1f), Quaternion.Euler(25, 0, 0), "hull");
+
+            // ---- 모서리: 항해등 (왼쪽 빨강, 오른쪽 초록) + RCS ----
+            foreach (var c in new[] { new Vector2(1, 1), new Vector2(1, -1), new Vector2(-1, 1), new Vector2(-1, -1) })
+            {
+                Box(root, "RCS Quad", new Vector3(c.x * 4.9f, 0.3f, c.y * 4.9f), new Vector3(0.4f, 0.4f, 0.4f), "engine");
+                Prim(root, PrimitiveType.Sphere, "Nav Light", new Vector3(c.x * 4.9f, 0.62f, c.y * 4.9f), Vector3.one * 0.2f, Quaternion.identity, c.x < 0 ? "navred" : "navgreen");
             }
 
-            Prim(root, PrimitiveType.Sphere, "Tank", new Vector3(-2.6f, -1.0f, 0), new Vector3(2.2f, 1.6f, 2.2f), Quaternion.identity, "hull");
-            Prim(root, PrimitiveType.Sphere, "Tank", new Vector3(2.6f, -1.0f, 0), new Vector3(2.2f, 1.6f, 2.2f), Quaternion.identity, "hull");
-            Prim(root, PrimitiveType.Cylinder, "Engine Mount", new Vector3(0, -0.6f, 0), new Vector3(2.2f, 0.35f, 2.2f), Quaternion.identity, "engine");
+            // ---- 아래: 트러스 + 추진제 탱크 + 엔진 ----
+            foreach (float sx in new[] { -1f, 1f })
+            {
+                Prim(root, PrimitiveType.Capsule, "LH2 Main Tank", new Vector3(sx * 2.1f, -1.15f, 0), new Vector3(1.7f, 2.6f, 1.7f), Quaternion.Euler(90, 0, 0), "tank");
+                Prim(root, PrimitiveType.Cylinder, "Tank Band", new Vector3(sx * 2.1f, -1.15f, 1.3f), new Vector3(1.75f, 0.06f, 1.75f), Quaternion.Euler(90, 0, 0), "accent");
+                Prim(root, PrimitiveType.Cylinder, "Tank Band", new Vector3(sx * 2.1f, -1.15f, -1.3f), new Vector3(1.75f, 0.06f, 1.75f), Quaternion.Euler(90, 0, 0), "accent");
+            }
+            Box(root, "Keel", new Vector3(0, -0.3f, 0), new Vector3(1.0f, 0.4f, 9.6f), "frame");
+            Box(root, "Cross Beam", new Vector3(0, -0.3f, 0), new Vector3(9.6f, 0.4f, 1.0f), "frame");
+            Prim(root, PrimitiveType.Cylinder, "Engine Mount", new Vector3(0, -0.8f, 0), new Vector3(1.9f, 0.4f, 1.9f), Quaternion.identity, "engine");
+            for (int i = 0; i < 4; i++)
+            {
+                var a = Quaternion.Euler(0, 45 + i * 90, 0) * new Vector3(1.6f, 0, 0);
+                Strut(root, new Vector3(a.x, -0.3f, a.z), new Vector3(a.x * 0.4f, -1.2f, a.z * 0.4f), 0.12f);
+            }
             var bell = MeshObject(root, "Engine Bell", MeshFactory.CreateCone(24, 1.4f, 0.5f, 1.9f, false), Mat("engine"));
             bell.localPosition = new Vector3(0, -2.8f, 0);
 
@@ -138,18 +207,33 @@ namespace ProperTime.Ship
             foreach (var cell in ship.DeckCells)
             {
                 Vector3 c = CellCenter(cell);
-                Box(_modules, "Deck", c, new Vector3(2.4f, 0.3f, 2.4f), ((cell.x + cell.y) & 1) == 0 ? "deckA" : "deckB");
-                // 바깥 가장자리 난간
+                Box(_modules, "Deck", c, new Vector3(2.44f, 0.3f, 2.44f), ((cell.x + cell.y) & 1) == 0 ? "deckA" : "deckB");
+                Box(_modules, "Deck Grip", c + new Vector3(0, 0.16f, 0), new Vector3(1.6f, 0.02f, 1.6f), "frame");
+                // 바깥 가장자리: 노란 경고 띠 + 난간
                 foreach (var d in new[] { new int2(1, 0), new int2(-1, 0), new int2(0, 1), new int2(0, -1) })
                 {
                     if (ship.DeckCells.Contains(cell + d)) continue;
-                    Vector3 edge = c + new Vector3(d.x, 0, d.y) * 1.25f;
-                    Vector3 size = d.x != 0 ? new Vector3(0.18f, 0.4f, 2.5f) : new Vector3(2.5f, 0.4f, 0.18f);
-                    Box(_modules, "Edge Beam", edge, size, "frame");
-                    Box(_modules, "Rail Post", edge + Vector3.up * 0.6f, new Vector3(0.1f, 0.9f, 0.1f), "frame");
+                    Vector3 edge = c + new Vector3(d.x, 0, d.y) * 1.2f;
+                    bool alongZ = d.x != 0;
+                    Box(_modules, "Edge Beam", edge, alongZ ? new Vector3(0.16f, 0.36f, 2.5f) : new Vector3(2.5f, 0.36f, 0.16f), "frame");
+                    Box(_modules, "Hazard Strip", edge + new Vector3(-d.x * 0.18f, 0.16f, -d.y * 0.18f),
+                        alongZ ? new Vector3(0.18f, 0.02f, 2.44f) : new Vector3(2.44f, 0.02f, 0.18f), "hazard");
+                    Box(_modules, "Rail", edge + Vector3.up * 1.05f, alongZ ? new Vector3(0.07f, 0.07f, 2.5f) : new Vector3(2.5f, 0.07f, 0.07f), "accent");
+                    foreach (float o in new[] { -0.95f, 0.95f })
+                        Box(_modules, "Rail Post", edge + Vector3.up * 0.6f + (alongZ ? new Vector3(0, 0, o) : new Vector3(o, 0, 0)), new Vector3(0.08f, 0.9f, 0.08f), "frame");
                 }
             }
-            foreach (var (cell, type) in ship.Modules) BuildModule(type, CellCenter(cell));
+            foreach (var (cell, type) in ship.Modules)
+            {
+                BuildModule(type, CellCenter(cell));
+                if (ship.Broken.Contains(cell))
+                {
+                    // 고장: 그을린 구멍 + 빨간 경고등
+                    Vector3 c = CellCenter(cell);
+                    Prim(_modules, PrimitiveType.Sphere, "Damage", c + new Vector3(0.4f, 1.3f, 0.5f), new Vector3(0.9f, 0.5f, 0.9f), Quaternion.identity, "burnt");
+                    Prim(_modules, PrimitiveType.Sphere, "Warning Light", c + new Vector3(0, 2.2f, 0), Vector3.one * 0.35f, Quaternion.identity, "alarm");
+                }
+            }
         }
 
         public static Vector3 CellCenter(int2 cell) => new Vector3((cell.x + 0.5f) * CellSize, 0, (cell.y + 0.5f) * CellSize);
@@ -196,6 +280,66 @@ namespace ProperTime.Ship
                     Prim(p, PrimitiveType.Cylinder, "Ring", c + new Vector3(0, 1.2f, 0), new Vector3(2.2f, 0.06f, 2.2f), Quaternion.Euler(0, 0, 90), "frame");
                     Prim(p, PrimitiveType.Cylinder, "Stand", c + new Vector3(0, 0.5f, 0), new Vector3(0.3f, 0.4f, 0.3f), Quaternion.identity, "frame");
                     break;
+                case ModuleType.CraftingBench:
+                    Box(p, "Bench Top", c + new Vector3(0, 0.95f, 0), new Vector3(2.0f, 0.12f, 1.1f), "wood");
+                    foreach (var o in new[] { new Vector3(-0.9f, 0, -0.45f), new Vector3(0.9f, 0, -0.45f), new Vector3(-0.9f, 0, 0.45f), new Vector3(0.9f, 0, 0.45f) })
+                        Box(p, "Leg", c + o + new Vector3(0, 0.5f, 0), new Vector3(0.1f, 0.9f, 0.1f), "frame");
+                    Box(p, "Vise", c + new Vector3(0.6f, 1.12f, 0.2f), new Vector3(0.3f, 0.22f, 0.25f), "accent");
+                    Box(p, "Tool Board", c + new Vector3(0, 1.6f, -0.5f), new Vector3(1.9f, 1.0f, 0.06f), "frame");
+                    Prim(p, PrimitiveType.Cylinder, "Drill Press", c + new Vector3(-0.55f, 1.3f, 0.1f), new Vector3(0.18f, 0.3f, 0.18f), Quaternion.identity, "hatch");
+                    break;
+                case ModuleType.ResearchTable:
+                    Box(p, "Desk", c + new Vector3(0, 0.85f, 0), new Vector3(1.8f, 0.1f, 1.0f), "hull");
+                    Box(p, "Cabinet", c + new Vector3(-0.6f, 0.42f, 0), new Vector3(0.5f, 0.8f, 0.9f), "frame");
+                    Box(p, "Screen", c + new Vector3(0.2f, 1.35f, -0.35f), new Vector3(0.9f, 0.6f, 0.05f), "window", Quaternion.Euler(-12, 0, 0));
+                    Prim(p, PrimitiveType.Cylinder, "Microscope", c + new Vector3(0.65f, 1.1f, 0.2f), new Vector3(0.12f, 0.2f, 0.12f), Quaternion.identity, "hatch");
+                    Prim(p, PrimitiveType.Sphere, "Sample", c + new Vector3(-0.2f, 0.98f, 0.25f), Vector3.one * 0.2f, Quaternion.identity, "window");
+                    break;
+                case ModuleType.Crate:
+                    Box(p, "Crate", c + new Vector3(0, 0.6f, 0), new Vector3(1.8f, 0.9f, 1.4f), "tank");
+                    Box(p, "Lid", c + new Vector3(0, 1.08f, 0), new Vector3(1.85f, 0.06f, 1.45f), "frame");
+                    Box(p, "Strap", c + new Vector3(0, 0.6f, 0), new Vector3(1.82f, 0.92f, 0.12f), "frame");
+                    break;
+                case ModuleType.Bed:
+                    Box(p, "Bed Frame", c + new Vector3(0, 0.35f, 0), new Vector3(1.1f, 0.3f, 2.1f), "frame");
+                    Box(p, "Mattress", c + new Vector3(0, 0.56f, 0.05f), new Vector3(1.0f, 0.14f, 1.95f), "suit");
+                    Box(p, "Blanket", c + new Vector3(0, 0.64f, 0.35f), new Vector3(1.04f, 0.06f, 1.2f), "accent");
+                    Box(p, "Pillow", c + new Vector3(0, 0.68f, -0.75f), new Vector3(0.7f, 0.1f, 0.35f), "suit");
+                    Box(p, "Strap", c + new Vector3(0, 0.66f, -0.1f), new Vector3(1.06f, 0.05f, 0.08f), "hazard"); // 무중력용 고정 끈
+                    break;
+                case ModuleType.Lamp:
+                {
+                    Prim(p, PrimitiveType.Cylinder, "Lamp Post", c + new Vector3(0, 1.0f, 0), new Vector3(0.08f, 0.9f, 0.08f), Quaternion.identity, "frame");
+                    Prim(p, PrimitiveType.Cylinder, "Lamp Base", c + new Vector3(0, 0.2f, 0), new Vector3(0.4f, 0.05f, 0.4f), Quaternion.identity, "frame");
+                    var bulb = Prim(p, PrimitiveType.Sphere, "Lamp", c + new Vector3(0, 2.0f, 0), Vector3.one * 0.35f, Quaternion.identity, "warmlight");
+                    var light = bulb.gameObject.AddComponent<Light>();
+                    light.type = LightType.Point;
+                    light.color = new Color(1f, 0.85f, 0.65f);
+                    light.range = 9f;
+                    light.intensity = 3f;
+                    light.shadows = LightShadows.None;
+                    break;
+                }
+                case ModuleType.Table:
+                    Prim(p, PrimitiveType.Cylinder, "Table Top", c + new Vector3(0, 0.8f, 0), new Vector3(1.4f, 0.05f, 1.4f), Quaternion.identity, "wood");
+                    Prim(p, PrimitiveType.Cylinder, "Table Leg", c + new Vector3(0, 0.4f, 0), new Vector3(0.12f, 0.4f, 0.12f), Quaternion.identity, "frame");
+                    Prim(p, PrimitiveType.Cylinder, "Mug", c + new Vector3(0.3f, 0.9f, 0.2f), new Vector3(0.12f, 0.08f, 0.12f), Quaternion.identity, "accent");
+                    break;
+                case ModuleType.Chair:
+                    Box(p, "Seat", c + new Vector3(0, 0.5f, 0), new Vector3(0.55f, 0.08f, 0.55f), "accent");
+                    Box(p, "Back", c + new Vector3(0, 0.85f, -0.25f), new Vector3(0.55f, 0.6f, 0.06f), "accent");
+                    Prim(p, PrimitiveType.Cylinder, "Chair Leg", c + new Vector3(0, 0.25f, 0), new Vector3(0.08f, 0.25f, 0.08f), Quaternion.identity, "frame");
+                    break;
+                case ModuleType.PlantPot:
+                    Prim(p, PrimitiveType.Cylinder, "Pot", c + new Vector3(0, 0.3f, 0), new Vector3(0.6f, 0.25f, 0.6f), Quaternion.identity, "tank");
+                    Prim(p, PrimitiveType.Sphere, "Leaves", c + new Vector3(0, 0.85f, 0), new Vector3(0.8f, 0.7f, 0.8f), Quaternion.identity, "green");
+                    Prim(p, PrimitiveType.Sphere, "Leaves", c + new Vector3(0.2f, 1.15f, 0.1f), new Vector3(0.5f, 0.5f, 0.5f), Quaternion.identity, "green");
+                    break;
+                case ModuleType.Wall:
+                    Box(p, "Wall", c + new Vector3(0, 1.3f, 0), new Vector3(2.4f, 2.3f, 0.15f), "hull");
+                    Box(p, "Wall Window", c + new Vector3(0, 1.55f, 0), new Vector3(1.2f, 0.7f, 0.17f), "window");
+                    Box(p, "Wall Trim", c + new Vector3(0, 2.45f, 0), new Vector3(2.44f, 0.08f, 0.2f), "accent");
+                    break;
             }
         }
 
@@ -234,20 +378,22 @@ namespace ProperTime.Ship
         /// </summary>
         public void SetCrewPoses(IList<(Vector3 feet, float yaw, bool visible)> poses)
         {
-            while (_crew.Count < poses.Count)
-            {
-                var body = Prim(Root, PrimitiveType.Capsule, "Crew", Vector3.zero, new Vector3(0.6f, 0.9f, 0.6f), Quaternion.identity, "accent");
-                Prim(body, PrimitiveType.Sphere, "Helmet", new Vector3(0, 0.75f, 0), new Vector3(1.1f, 0.55f, 1.1f), Quaternion.identity, "glass");
-                Prim(body, PrimitiveType.Cube, "Visor", new Vector3(0, 0.75f, 0.42f), new Vector3(0.7f, 0.25f, 0.2f), Quaternion.identity, "frame");
-                _crew.Add(body);
-            }
+            while (_crew.Count < poses.Count) _crew.Add(CreateCrewFigure(_crew.Count));
             for (int i = 0; i < _crew.Count; i++)
             {
                 bool on = i < poses.Count && poses[i].visible;
                 _crew[i].gameObject.SetActive(on);
                 if (!on) continue;
-                _crew[i].localPosition = poses[i].feet + new Vector3(0, 0.9f, 0); // 캡슐 중심 = 발 + 0.9 m
+                // 걷는 동작: 이동한 거리만큼 팔다리를 흔든다
+                Vector3 feet = poses[i].feet;
+                float moved = (feet - _crewLastFeet[i]).magnitude;
+                _crewLastFeet[i] = feet;
+                _crewPhase[i] += moved * 3.2f;
+                float swing = moved > 1e-4f ? Mathf.Sin(_crewPhase[i]) * 28f : 0f;
+                _crew[i].localPosition = feet;
                 _crew[i].localRotation = Quaternion.Euler(0, poses[i].yaw, 0);
+                SetLimb(_crew[i], "Leg L", swing); SetLimb(_crew[i], "Leg R", -swing);
+                SetLimb(_crew[i], "Arm L", -swing * 0.8f); SetLimb(_crew[i], "Arm R", swing * 0.8f);
             }
         }
 
@@ -268,7 +414,62 @@ namespace ProperTime.Ship
             }
         }
 
-        public Vector3 CrewWorldPosition(int i) => i < _crew.Count ? _crew[i].position + Root.up * 1.3f : Root.position;
+        public Vector3 CrewWorldPosition(int i) => i < _crew.Count ? _crew[i].position + Root.up * 2.2f : Root.position;
+
+        private readonly List<Vector3> _crewLastFeet = new List<Vector3>();
+        private readonly List<float> _crewPhase = new List<float>();
+        private static readonly Color[] SuitStripes =
+        {
+            new Color(0.95f, 0.45f, 0.1f), new Color(0.2f, 0.55f, 0.95f), new Color(0.3f, 0.8f, 0.35f),
+            new Color(0.9f, 0.25f, 0.3f), new Color(0.85f, 0.75f, 0.2f), new Color(0.65f, 0.35f, 0.85f),
+        };
+
+        /// <summary>
+        /// 우주복 차림 승무원 (원점 = 발). 흰 우주복에 사람마다 다른 색 띠, 금빛 바이저, 생명 유지 배낭.
+        /// 팔다리는 어깨·엉덩이를 축으로 흔들 수 있게 빈 관절 오브젝트에 붙인다.
+        /// </summary>
+        private Transform CreateCrewFigure(int index)
+        {
+            var root = new GameObject($"Crew {index}").transform;
+            root.SetParent(Root, false);
+            var stripe = new Material(Mat("accent")) { color = SuitStripes[index % SuitStripes.Length] };
+            string suit = "suit", dark = "frame";
+            Prim(root, PrimitiveType.Capsule, "Torso", new Vector3(0, 1.25f, 0), new Vector3(0.62f, 0.45f, 0.42f), Quaternion.identity, suit);
+            var band = Prim(root, PrimitiveType.Cylinder, "Stripe", new Vector3(0, 1.32f, 0), new Vector3(0.64f, 0.05f, 0.45f), Quaternion.identity, suit);
+            band.GetComponent<MeshRenderer>().sharedMaterial = stripe;
+            Prim(root, PrimitiveType.Cube, "Backpack", new Vector3(0, 1.3f, -0.3f), new Vector3(0.5f, 0.62f, 0.24f), Quaternion.identity, suit);
+            Prim(root, PrimitiveType.Sphere, "Helmet", new Vector3(0, 1.78f, 0), new Vector3(0.42f, 0.44f, 0.42f), Quaternion.identity, suit);
+            Prim(root, PrimitiveType.Sphere, "Visor", new Vector3(0, 1.79f, 0.09f), new Vector3(0.32f, 0.26f, 0.28f), Quaternion.identity, "visor");
+            foreach (var (name, x, y, len, thick) in new[] { ("Leg L", -0.14f, 0.9f, 0.44f, 0.2f), ("Leg R", 0.14f, 0.9f, 0.44f, 0.2f),
+                                                              ("Arm L", -0.38f, 1.5f, 0.34f, 0.15f), ("Arm R", 0.38f, 1.5f, 0.34f, 0.15f) })
+            {
+                var joint = new GameObject(name).transform;
+                joint.SetParent(root, false);
+                joint.localPosition = new Vector3(x, y, 0);
+                Prim(joint, PrimitiveType.Capsule, "Limb", new Vector3(0, -len, 0), new Vector3(thick, len, thick), Quaternion.identity, suit);
+                if (name.StartsWith("Leg"))
+                    Prim(joint, PrimitiveType.Cube, "Boot", new Vector3(0, -y + 0.06f, 0.05f), new Vector3(0.2f, 0.12f, 0.3f), Quaternion.identity, dark);
+                else
+                    Prim(joint, PrimitiveType.Sphere, "Glove", new Vector3(0, -len * 2 + 0.02f, 0), Vector3.one * 0.13f, Quaternion.identity, dark);
+            }
+            _crewLastFeet.Add(Vector3.zero);
+            _crewPhase.Add(0);
+            return root;
+        }
+
+        /// <summary>쓰러진 승무원: 바닥에 눕힌다</summary>
+        public void SetCrewLying(int i, bool lying)
+        {
+            if (i >= _crew.Count || !lying) return;
+            _crew[i].localRotation = _crew[i].localRotation * Quaternion.Euler(-90, 0, 0);
+            _crew[i].localPosition += new Vector3(0, 0.25f, 0);
+        }
+
+        private static void SetLimb(Transform crew, string name, float angle)
+        {
+            var t = crew.Find(name);
+            if (t != null) t.localRotation = Quaternion.Euler(angle, 0, 0);
+        }
 
         private static Vector3 CrewSpot(int i)
         {

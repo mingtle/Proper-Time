@@ -23,6 +23,9 @@ namespace ProperTime.Demo
             public Vector3 Feet;
             public float Yaw;
             public bool Seated;
+            public bool Inside;   // 조종석 또는 거주 모듈 안 (여압·방사선 차폐)
+            public bool Floating; // 갑판을 떠나 생명줄에 매달려 있다
+            public Vector3 Anchor; // 생명줄 고리 (우주선 기준)
         }
 
         private const float AvatarInterval = 0.05f;
@@ -90,13 +93,18 @@ namespace ProperTime.Demo
                 if (kb.dKey.isPressed) move.x += 1;
                 if (kb.aKey.isPressed) move.x -= 1;
             }
-            bool jump = !_outsideView && kb.spaceKey.wasPressedThisFrame;
+            bool jump = !_outsideView && kb.spaceKey.wasPressedThisFrame && !_walker.Floating;
             bool run = kb.leftShiftKey.isPressed;
 
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
+            bool wasGrounded = _walker.Grounded;
+            Vector3 before = _walker.Position;
             _walker.Step(dt, move, jump, run, ApparentGravityLocal(), Layout);
+            if (wasGrounded && !_walker.Grounded && !_walker.OnGround)
+                Debug.Log($"[ProperTime] Walker left the deck: {before} -> {_walker.Position}, g={ApparentGravityLocal()}, jump={jump}");
+            CoopWalkerInput(kb, dt);
 
-            if (kb.eKey.wasPressedThisFrame)
+            if (kb.eKey.wasPressedThisFrame && _coopTarget < 0)
             {
                 if (NearHabitatDoor())
                 {
@@ -116,7 +124,7 @@ namespace ProperTime.Demo
         /// <summary>처음 나타나는 자리: 플레이어마다 다른 갑판 가장자리, 뗏목 중심(조종석)을 바라본다</summary>
         private void SpawnWalker(int id)
         {
-            Vector3[] spots = { new Vector3(0, 0, 4.0f), new Vector3(-3.6f, 0, 3.8f), new Vector3(3.6f, 0, 3.8f),
+            Vector3[] spots = { new Vector3(-2.6f, 0, 4.2f), new Vector3(-3.6f, 0, 3.0f), new Vector3(3.6f, 0, 3.8f),
                                 new Vector3(-3.8f, 0, -3.8f), new Vector3(3.8f, 0, -3.8f), new Vector3(0, 0, -4.4f) };
             var p = spots[Math.Abs(id) % spots.Length];
             _walker.Position = new Vector3(p.x, ShipLayout.DeckTop, p.z);
@@ -170,6 +178,9 @@ namespace ProperTime.Demo
             Feet = _seated ? ShipLayout.CockpitSeat - new Vector3(0, 0.45f, 0) : _walker.Position,
             Yaw = _seated ? 0 : _walker.Yaw,
             Seated = _seated,
+            Inside = _seated || (_storageOpen && NearHabitatDoor()),
+            Floating = !_seated && _walker.Floating,
+            Anchor = _walker.Anchor,
         };
 
         private void SendAvatar()
@@ -181,20 +192,20 @@ namespace ProperTime.Demo
             _avatarTimer = AvatarInterval;
             var p = LocalPose();
             using var ms = new MemoryStream();
-            using (var w = new BinaryWriter(ms)) { WorldState.Write(w, p.Feet); w.Write(p.Yaw); w.Write(p.Seated); }
+            using (var w = new BinaryWriter(ms)) { WorldState.Write(w, p.Feet); w.Write(p.Yaw); w.Write(p.Seated); w.Write(p.Inside); w.Write(p.Floating); WorldState.Write(w, p.Anchor); }
             _net.SendToHost(MessageKind.Avatar, ms.ToArray());
         }
 
         private void ReceiveAvatar(int from, byte[] payload)
         {
             using var r = new BinaryReader(new MemoryStream(payload));
-            _avatars[from] = new AvatarPose { Feet = WorldState.ReadVector3(r), Yaw = r.ReadSingle(), Seated = r.ReadBoolean() };
+            _avatars[from] = new AvatarPose { Feet = WorldState.ReadVector3(r), Yaw = r.ReadSingle(), Seated = r.ReadBoolean(), Inside = r.ReadBoolean(), Floating = r.ReadBoolean(), Anchor = WorldState.ReadVector3(r) };
         }
 
         private void WriteAvatars(BinaryWriter w)
         {
             w.Write(_avatars.Count);
-            foreach (var kv in _avatars) { w.Write(kv.Key); WorldState.Write(w, kv.Value.Feet); w.Write(kv.Value.Yaw); w.Write(kv.Value.Seated); }
+            foreach (var kv in _avatars) { w.Write(kv.Key); WorldState.Write(w, kv.Value.Feet); w.Write(kv.Value.Yaw); w.Write(kv.Value.Seated); w.Write(kv.Value.Inside); w.Write(kv.Value.Floating); WorldState.Write(w, kv.Value.Anchor); }
         }
 
         private void ReadAvatars(BinaryReader r)
@@ -205,7 +216,7 @@ namespace ProperTime.Demo
             for (int i = 0; i < n; i++)
             {
                 int id = r.ReadInt32();
-                _avatars[id] = new AvatarPose { Feet = WorldState.ReadVector3(r), Yaw = r.ReadSingle(), Seated = r.ReadBoolean() };
+                _avatars[id] = new AvatarPose { Feet = WorldState.ReadVector3(r), Yaw = r.ReadSingle(), Seated = r.ReadBoolean(), Inside = r.ReadBoolean(), Floating = r.ReadBoolean(), Anchor = WorldState.ReadVector3(r) };
             }
             _avatars[_localId] = mine; // 내 위치는 내 것이 가장 최신
         }
@@ -221,6 +232,8 @@ namespace ProperTime.Demo
                 _poseBuffer.Add((p.Feet, p.Yaw, visible));
             }
             _model.SetCrewPoses(_poseBuffer);
+            int slot = 0;
+            foreach (var kv in _players) _model.SetCrewLying(slot++, _crew.TryGetValue(kv.Key, out var cs) && cs.Down);
         }
 
         private void RemoveAvatar(int id) => _avatars.Remove(id);

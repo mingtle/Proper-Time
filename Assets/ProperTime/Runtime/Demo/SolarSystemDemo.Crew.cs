@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using ProperTime.Audio;
 using ProperTime.Game;
 using ProperTime.Player;
 using ProperTime.Ship;
@@ -20,11 +21,41 @@ namespace ProperTime.Demo
         [Header("Build")]
         public Material ghostMaterial;      // ProperTime/Ghost
 
-        private static readonly ModuleType[] Buildables =
+        /// <summary>지금 지을 수 있는 (연구가 끝난) 모듈 목록</summary>
+        private List<ModuleType> Buildables
         {
-            ModuleType.DeckPlate, ModuleType.Solar, ModuleType.Battery, ModuleType.Recycler, ModuleType.Electrolyzer,
-            ModuleType.Hydroponics, ModuleType.Tank, ModuleType.Reactor, ModuleType.AntimatterTrap,
-        };
+            get
+            {
+                var list = new List<ModuleType>();
+                foreach (ModuleType t in Enum.GetValues(typeof(ModuleType)))
+                    if (Tech.ModuleUnlocked(t, _unlocked)) list.Add(t);
+                return list;
+            }
+        }
+
+        private ModuleType SelectedBuildable
+        {
+            get { var b = Buildables; _buildChoice = (_buildChoice % b.Count + b.Count) % b.Count; return b[_buildChoice]; }
+        }
+
+        /// <summary>모자란 재료를 글로 (예: "금속 판 2/4, 전선 0/2")</summary>
+        private string MissingText((Resource res, double amount)[] cost)
+        {
+            var parts = new List<string>();
+            foreach (var (res, amount) in cost)
+            {
+                double have = Stock.Have(res, Me, _res);
+                if (have < amount - 1e-9) parts.Add($"{Loc.T(ItemInfo.Of(res).Name)} {Math.Floor(have)}/{amount}");
+            }
+            return parts.Count == 0 ? "" : Loc.T("missing") + ": " + string.Join(", ", parts);
+        }
+
+        private string CostText((Resource res, double amount)[] cost)
+        {
+            var parts = new List<string>();
+            foreach (var (res, amount) in cost) parts.Add($"{Loc.T(ItemInfo.Of(res).Name)} {ItemInfo.Format(res, amount)}");
+            return string.Join(" · ", parts);
+        }
         private const float BuildReach = 9f;
         public static readonly Vector3 HabitatDoor = new Vector3(0, ShipLayout.DeckTop, -2.9f);
 
@@ -66,7 +97,7 @@ namespace ProperTime.Demo
 
         // ================= 호스트: 매 스텝 =================
 
-        private bool IsInside(int id) => _avatars.TryGetValue(id, out var a) && a.Seated;
+        private bool IsInside(int id) => _avatars.TryGetValue(id, out var a) && (a.Seated || a.Inside);
 
         private bool BreathableHere()
         {
@@ -95,8 +126,14 @@ namespace ProperTime.Demo
                     CabinAirOut = _res.CabinAirOut,
                     BreathableOutside = breathable,
                     Cryosleep = _cruise != null,
+                    Pace = _settings.Pace,
                 };
-                if (st.Tick(dt, c)) ShowMessage("{0} passed out!", kv.Value);
+                if (st.Tick(dt, c))
+                {
+                    // 동료가 있으면 살려 줄 시간을 넉넉히
+                    st.DownTimer = _players.Count > 1 ? 30 : PlayerState.RespawnSeconds;
+                    ShowMessage(_players.Count > 1 ? "{0} passed out — get to them and hold E!" : "{0} passed out!", kv.Value);
+                }
                 // 쓰러진 사람: 시간이 지나고 거주 모듈에 공기가 있으면 깨어난다
                 if (st.Down && st.DownTimer <= 0 && _res.Amount[Resource.Oxygen] > 0.05)
                 {
@@ -137,17 +174,24 @@ namespace ProperTime.Demo
         /// <summary>갈고리로 건진 잔해 → 던진 사람의 인벤토리 (넘치면 배 저장고)</summary>
         private void DistributeHook()
         {
-            var st = StateOf(_hookerId);
+            _hookerId = _debris.HookOwner;
+            DistributeContents(_hookerId, _debris.LastHookedLabel, _debris.LastHookedContents);
+        }
+
+        /// <summary>건진 것 → 그 사람의 가방 (넘치면 배 저장고)</summary>
+        private void DistributeContents(int owner, string label, (Resource res, double kg)[] contents)
+        {
+            var st = StateOf(owner);
             var parts = new List<string>();
             bool overflow = false;
-            foreach (var (res, kg) in _debris.LastHookedContents)
+            foreach (var (res, kg) in contents)
             {
                 double got = st.Down ? 0 : st.Add(res, kg);
                 if (got < kg - 1e-6) { _res.Add(res, kg - got); overflow = true; }
-                parts.Add(Loc.F("{0} kg {1}", kg.ToString("N0"), Loc.T(res.ToString())));
+                parts.Add($"{Loc.T(ItemInfo.Of(res).Name)} {ItemInfo.Format(res, kg)}");
             }
-            ShowMessage("{0} hooked {1}: {2}", NameOf(_hookerId), _debris.LastHookedLabel, string.Join(", ", parts));
-            if (overflow) NotifyPlayer(_hookerId, "Inventory full — the rest went to ship storage");
+            ShowMessage("{0} hooked {1}: {2}", NameOf(owner), label, string.Join(", ", parts));
+            if (overflow) NotifyPlayer(owner, "Inventory full — the rest went to ship storage");
         }
 
         // ================= 명령 처리 (호스트) =================
@@ -170,7 +214,7 @@ namespace ProperTime.Demo
                     st.SuitO2 += -_res.Add(Resource.Oxygen, -need);
                     break;
                 case Cmd.Deposit:
-                    if (!NearDoor(from)) { NotifyPlayer(from, "Go to the habitat door to use storage"); return; }
+                    if (!NearStorage(from)) { NotifyPlayer(from, "Go to the habitat door or a crate to use storage"); return; }
                     for (int i = 1; i < PlayerState.SlotCount; i++)
                     {
                         var s = st.Slots[i];
@@ -181,7 +225,7 @@ namespace ProperTime.Demo
                     break;
                 case Cmd.Take:
                 {
-                    if (!NearDoor(from)) { NotifyPlayer(from, "Go to the habitat door to use storage"); return; }
+                    if (!NearStorage(from)) { NotifyPlayer(from, "Go to the habitat door or a crate to use storage"); return; }
                     var r = (Resource)c.I0;
                     double want = Math.Min(c.D, _res.Amount[r]);
                     double got = st.Add(r, want);
@@ -192,26 +236,19 @@ namespace ProperTime.Demo
                 {
                     var type = (ModuleType)c.I0;
                     var cell = new int2(c.V.x, c.V.y);
+                    if (!Tech.ModuleUnlocked(type, _unlocked)) { NotifyPlayer(from, "Can't build {0}: {1}", ModuleSpec.All[type].Name, Loc.T("not researched")); return; }
                     if (!_res.CanPlace(type, cell, out string why)) { NotifyPlayer(from, "Can't build {0}: {1}", ModuleSpec.All[type].Name, why); return; }
-                    double cost = ModuleSpec.All[type].MetalCost;
-                    if (st.Count(Resource.Metal) + _res.Amount[Resource.Metal] < cost - 1e-6)
-                    {
-                        NotifyPlayer(from, "Can't build {0}: {1}", ModuleSpec.All[type].Name, Loc.F("needs {0} kg metal", cost.ToString("N0")));
-                        return;
-                    }
-                    double fromPack = st.Remove(Resource.Metal, cost);
-                    _res.Add(Resource.Metal, -(cost - fromPack));
+                    if (!Stock.Pay(ModuleSpec.All[type].Costs, st, _res)) { NotifyPlayer(from, "Can't build {0}: {1}", ModuleSpec.All[type].Name, Loc.T("missing materials")); return; }
                     _res.PlaceAt(type, cell);
                     ShowMessage("{0} built a {1}", NameOf(from), ModuleSpec.All[type].Name);
                     break;
                 }
                 case Cmd.Demolish:
                 {
-                    double refund = _res.Demolish(new int2(c.V.x, c.V.y), out string what);
-                    if (refund < 0) { NotifyPlayer(from, "Nothing to take down here"); return; }
-                    double back = st.Add(Resource.Metal, refund);
-                    _res.Add(Resource.Metal, refund - back);
-                    ShowMessage("{0} took down a {1} (+{2} kg metal)", NameOf(from), what, refund.ToString("N0"));
+                    var refund = _res.Demolish(new int2(c.V.x, c.V.y), out string what);
+                    if (refund == null) { NotifyPlayer(from, "Nothing to take down here"); return; }
+                    foreach (var (res, amount) in refund) Stock.Give(res, amount, st, _res);
+                    NotifyPlayer(from, "Took down the {0} (half the materials back)", what);
                     break;
                 }
             }
@@ -226,18 +263,27 @@ namespace ProperTime.Demo
             var keys = new[] { kb.digit1Key, kb.digit2Key, kb.digit3Key, kb.digit4Key, kb.digit5Key, kb.digit6Key, kb.digit7Key, kb.digit8Key };
             for (int i = 0; i < keys.Length; i++) if (keys[i].wasPressedThisFrame) _hotbar = i;
             if (kb.tabKey.wasPressedThisFrame) _storageOpen = !_storageOpen;
-            if (_storageOpen || mouse == null) return;
+            if (_storageOpen || mouse == null || !FirstPerson) { _aim.valid = false; return; }
+            if (DroneInput(mouse)) { _aim.valid = false; return; } // 드론을 조준하면 때리기가 먼저
 
             if (_hotbar == 0)
             {
                 float scroll = mouse.scroll.ReadValue().y;
-                if (scroll > 0.01f) _buildChoice = (_buildChoice + 1) % Buildables.Length;
-                if (scroll < -0.01f) _buildChoice = (_buildChoice - 1 + Buildables.Length) % Buildables.Length;
+                int nb = Buildables.Count;
+                if (scroll > 0.01f) _buildChoice = (_buildChoice + 1) % nb;
+                if (scroll < -0.01f) _buildChoice = (_buildChoice - 1 + nb) % nb;
                 UpdateAim();
                 if (mouse.leftButton.wasPressedThisFrame && _aim.valid)
-                    Issue(new Command { Type = Cmd.Place, I0 = (int)Buildables[_buildChoice], V = new int3(_aim.cell.x, _aim.cell.y, 0) });
+                {
+                    bool broken = _res.Broken.Contains(_aim.cell);
+                    Issue(new Command { Type = broken ? Cmd.Repair : Cmd.Place, I0 = (int)SelectedBuildable, V = new int3(_aim.cell.x, _aim.cell.y, 0) });
+                    Sfx(broken ? SoundId.Repair : SoundId.Click);
+                }
                 if (mouse.rightButton.wasPressedThisFrame && _aim.valid)
+                {
                     Issue(new Command { Type = Cmd.Demolish, V = new int3(_aim.cell.x, _aim.cell.y, 0) });
+                    Sfx(SoundId.Demolish);
+                }
             }
             else
             {
@@ -257,13 +303,12 @@ namespace ProperTime.Demo
             if (t > BuildReach) return;
             Vector3 hit = eye + dir * t;
             var cell = new int2(Mathf.FloorToInt(hit.x / ShipModel.CellSize), Mathf.FloorToInt(hit.z / ShipModel.CellSize));
-            var type = Buildables[_buildChoice];
+            var type = SelectedBuildable;
             bool can = _res.CanPlace(type, cell, out string why);
-            double cost = ModuleSpec.All[type].MetalCost;
-            if (can && Me.Count(Resource.Metal) + _res.Amount[Resource.Metal] < cost - 1e-6)
+            if (can && !Stock.CanPay(ModuleSpec.All[type].Costs, Me, _res))
             {
                 can = false;
-                why = Loc.F("needs {0} kg metal", cost.ToString("N0"));
+                why = MissingText(ModuleSpec.All[type].Costs);
             }
             _aim = (true, cell, can, why);
         }
@@ -275,7 +320,7 @@ namespace ProperTime.Demo
             if (_wasDown && !down)
             {
                 _seated = false;
-                _walker.Position = HabitatDoor + new Vector3(0, 0, -0.5f);
+                _walker.Position = RespawnSpot();
                 _walker.Velocity = Vector3.zero;
                 _walker.Grounded = true;
                 _walker.OnGround = false;
@@ -300,7 +345,7 @@ namespace ProperTime.Demo
                 _ghostOk = new Material(baseMat); _ghostOk.SetColor("_Color", new Color(0.3f, 1f, 0.45f, 0.35f));
                 _ghostBad = new Material(baseMat); _ghostBad.SetColor("_Color", new Color(1f, 0.3f, 0.25f, 0.35f));
             }
-            bool deck = Buildables[_buildChoice] == ModuleType.DeckPlate;
+            bool deck = SelectedBuildable == ModuleType.DeckPlate;
             Vector3 c = ShipModel.CellCenter(_aim.cell);
             // 갑판 판 미리보기는 기존 판보다 살짝 크고 높게 (같은 면이 겹쳐 깜빡이지 않도록)
             Vector3 size = deck ? new Vector3(2.46f, 0.36f, 2.46f) : new Vector3(2.2f, 1.8f, 2.2f);
@@ -311,171 +356,21 @@ namespace ProperTime.Demo
 
         private static string ItemName(Resource r) => Loc.T(r.ToString());
 
-        private static Color ItemColor(Resource r) => r switch
-        {
-            Resource.Metal => new Color(0.7f, 0.7f, 0.72f), Resource.Water => new Color(0.35f, 0.6f, 1f),
-            Resource.Food => new Color(0.95f, 0.72f, 0.3f), Resource.Oxygen => new Color(0.55f, 0.85f, 1f),
-            _ => Color.white,
-        };
-
-        /// <summary>단축 칸 + 개인 상태 막대 (화면 아래)</summary>
-        private void DrawCrewHud(GUIStyle baseStyle)
-        {
-            if (_seated) return;
-            var me = Me;
-            float slotW = 74, gap = 6, total = PlayerState.SlotCount * (slotW + gap) - gap;
-            float x0 = (Screen.width - total) * 0.5f, y0 = Screen.height - 120;
-            var small = new GUIStyle(baseStyle) { fontSize = 11, alignment = TextAnchor.MiddleCenter, wordWrap = true };
-            for (int i = 0; i < PlayerState.SlotCount; i++)
-            {
-                var r = new Rect(x0 + i * (slotW + gap), y0, slotW, 52);
-                Panel(r, i == _hotbar ? 0.8f : 0.45f);
-                if (i == _hotbar)
-                {
-                    var prev = GUI.color; GUI.color = new Color(1f, 0.85f, 0.4f, 0.9f);
-                    GUI.DrawTexture(new Rect(r.x, r.yMax - 3, r.width, 3), Texture2D.whiteTexture);
-                    GUI.color = prev;
-                }
-                GUI.Label(new Rect(r.x + 3, r.y + 1, 14, 14), (i + 1).ToString(), new GUIStyle(small) { alignment = TextAnchor.UpperLeft });
-                string text;
-                var s = new GUIStyle(small);
-                if (i == 0) { text = Loc.T("Hammer"); s.normal.textColor = new Color(1f, 0.85f, 0.5f); }
-                else if (me.Slots[i].Used)
-                {
-                    text = $"{ItemName(me.Slots[i].Item)}\n{me.Slots[i].Kg:0.##} kg";
-                    s.normal.textColor = ItemColor(me.Slots[i].Item);
-                }
-                else text = "";
-                GUI.Label(new Rect(r.x + 2, r.y + 8, r.width - 4, r.height - 8), text, s);
-            }
-
-            // 개인 상태
-            float by = y0 - 26, bw = 150;
-            void Bar(float bx, string label, double v, Color c)
-            {
-                Panel(new Rect(bx, by, bw, 20), 0.5f);
-                var prev = GUI.color; GUI.color = c;
-                GUI.DrawTexture(new Rect(bx + 2, by + 2, (float)((bw - 4) * Math.Max(0, Math.Min(1, v))), 16), Texture2D.whiteTexture);
-                GUI.color = prev;
-                GUI.Label(new Rect(bx, by, bw, 20), $"{Loc.T(label)} {v * 100:0}%", new GUIStyle(small) { fontSize = 12 });
-            }
-            float bx0 = (Screen.width - (4 * bw + 3 * 8)) * 0.5f;
-            Bar(bx0, "Health", me.Health, me.Health > 0.4 ? new Color(0.3f, 0.75f, 0.35f) : new Color(0.85f, 0.25f, 0.2f));
-            Bar(bx0 + (bw + 8), "Food", me.Food, new Color(0.8f, 0.6f, 0.25f));
-            Bar(bx0 + 2 * (bw + 8), "Water", me.Water, new Color(0.25f, 0.5f, 0.9f));
-            Bar(bx0 + 3 * (bw + 8), "Suit O2", me.SuitO2 / PlayerState.SuitO2Capacity, new Color(0.45f, 0.75f, 0.95f));
-
-            // 망치: 고른 모듈·비용·판정
-            if (_hotbar == 0 && FirstPerson)
-            {
-                var type = Buildables[_buildChoice];
-                var spec = ModuleSpec.All[type];
-                string line = Loc.F("Hammer: {0} ({1} kg metal) · wheel: change · LMB build · RMB take down", Loc.T(spec.Name), spec.MetalCost.ToString("N0"));
-                if (_aim.valid && !_aim.can) line += "  —  " + _aim.why;
-                var hs = new GUIStyle(baseStyle) { fontSize = 14, alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
-                hs.normal.textColor = _aim.valid && !_aim.can ? new Color(1f, 0.55f, 0.45f) : new Color(1f, 0.9f, 0.6f);
-                Panel(new Rect(Screen.width * 0.5f - 420, by - 30, 840, 24), 0.5f);
-                GUI.Label(new Rect(0, by - 30, Screen.width, 24), line, hs);
-            }
-            else if (_hotbar > 0 && me.Slots[_hotbar].Used && FirstPerson)
-            {
-                var item = me.Slots[_hotbar].Item;
-                string verb = item == Resource.Food ? "LMB eat" : item == Resource.Water ? "LMB drink" : item == Resource.Oxygen ? "LMB refill suit" : "";
-                if (verb.Length > 0)
-                {
-                    var hs = new GUIStyle(baseStyle) { fontSize = 14, alignment = TextAnchor.MiddleCenter };
-                    GUI.Label(new Rect(0, by - 28, Screen.width, 22), Loc.T(verb), hs);
-                }
-            }
-
-            if (me.LastWarning.Length > 0 && !me.Down)
-            {
-                var warn = new GUIStyle(baseStyle) { fontSize = 16, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                warn.normal.textColor = new Color(1f, 0.4f, 0.3f);
-                GUI.Label(new Rect(0, 128, Screen.width, 24), "!! " + Loc.T(me.LastWarning), warn);
-            }
-
-            if (me.Down)
-            {
-                Panel(new Rect(0, 0, Screen.width, Screen.height), 0.7f);
-                var big = new GUIStyle(baseStyle) { fontSize = 30, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                big.normal.textColor = new Color(1f, 0.45f, 0.35f);
-                GUI.Label(new Rect(0, Screen.height * 0.4f, Screen.width, 40), Loc.T("You passed out"), big);
-                string sub = me.DownTimer > 0 ? Loc.F("Waking up in the habitat in {0} s (your items are lost)", Math.Ceiling(me.DownTimer))
-                                              : Loc.T("The habitat has no air — someone must bring oxygen");
-                GUI.Label(new Rect(0, Screen.height * 0.4f + 46, Screen.width, 26), sub, new GUIStyle(baseStyle) { fontSize = 16, alignment = TextAnchor.MiddleCenter });
-            }
-        }
-
-        /// <summary>인벤토리·배 저장고 (Tab, 또는 거주 모듈 문에서 E)</summary>
-        private void DrawStorage(GUIStyle baseStyle)
-        {
-            if (!_storageOpen) return;
-            var me = Me;
-            bool near = _seated || Vector3.Distance(_walker.Position, HabitatDoor) < 2.5f;
-            var box = new Rect(Screen.width * 0.5f - 330, Screen.height * 0.5f - 230, 660, 400);
-            Panel(box, 0.88f);
-            var title = new GUIStyle(baseStyle) { fontSize = 18, fontStyle = FontStyle.Bold };
-            var label = new GUIStyle(baseStyle) { fontSize = 14 };
-            var btn = new GUIStyle(GUI.skin.button) { fontSize = 13 };
-            GUI.Label(new Rect(box.x + 16, box.y + 10, 620, 26), Loc.T("INVENTORY & SHIP STORAGE  (Tab to close)"), title);
-            if (!near)
-            {
-                var n = new GUIStyle(label); n.normal.textColor = new Color(1f, 0.7f, 0.4f);
-                GUI.Label(new Rect(box.x + 16, box.y + 38, 620, 22), Loc.T("Go to the habitat door to use storage"), n);
-            }
-
-            float y = box.y + 66;
-            GUI.Label(new Rect(box.x + 16, y, 300, 22), Loc.T("Your pack"), new GUIStyle(label) { fontStyle = FontStyle.Bold });
-            GUI.Label(new Rect(box.x + 340, y, 300, 22), Loc.T("Ship storage"), new GUIStyle(label) { fontStyle = FontStyle.Bold });
-            y += 26;
-            float py = y;
-            for (int i = 1; i < PlayerState.SlotCount; i++)
-            {
-                var s = me.Slots[i];
-                string text = s.Used ? $"{i + 1}.  {ItemName(s.Item)}  {s.Kg:0.##} kg" : $"{i + 1}.  —";
-                var ls = new GUIStyle(label); if (s.Used) ls.normal.textColor = ItemColor(s.Item);
-                GUI.Label(new Rect(box.x + 16, py, 200, 22), text, ls);
-                if (s.Used && (s.Item == Resource.Food || s.Item == Resource.Water || s.Item == Resource.Oxygen) &&
-                    GUI.Button(new Rect(box.x + 220, py, 90, 22), Loc.T(s.Item == Resource.Food ? "Eat" : s.Item == Resource.Water ? "Drink" : "Breathe"), btn))
-                    Issue(new Command { Type = Cmd.UseItem, I0 = i });
-                py += 26;
-            }
-            GUI.enabled = near;
-            if (GUI.Button(new Rect(box.x + 16, py + 8, 294, 32), Loc.T("Put everything in storage"), btn)) Issue(new Command { Type = Cmd.Deposit });
-
-            float sy = y;
-            var takes = new[] { (Resource.Food, 1.0), (Resource.Water, 2.5), (Resource.Oxygen, 0.5), (Resource.Metal, 100.0) };
-            foreach (var (r, kg) in takes)
-            {
-                var ls = new GUIStyle(label); ls.normal.textColor = ItemColor(r);
-                GUI.Label(new Rect(box.x + 340, sy, 180, 22), $"{ItemName(r)}  {_res.Amount[r]:N1} kg", ls);
-                if (GUI.Button(new Rect(box.x + 530, sy, 110, 22), Loc.F("Take {0} kg", kg.ToString("0.#")), btn))
-                    Issue(new Command { Type = Cmd.Take, I0 = (int)r, D = kg });
-                sy += 30;
-            }
-            if (GUI.Button(new Rect(box.x + 340, sy + 8, 300, 32), Loc.T("Refill suit oxygen"), btn)) Issue(new Command { Type = Cmd.Refill });
-            GUI.enabled = true;
-
-            var help = new GUIStyle(label) { fontSize = 12, wordWrap = true };
-            help.normal.textColor = new Color(0.7f, 0.75f, 0.82f);
-            GUI.Label(new Rect(box.x + 16, box.yMax - 46, 628, 40),
-                Loc.T("The deck is in vacuum: your suit holds 8 hours of oxygen. Hooked debris goes into your pack; building uses metal from your pack first, then ship storage."), help);
-        }
+        private static Color ItemColor(Resource r) { var it = ItemInfo.Of(r); return new Color(it.R, it.G, it.B); }
 
         // ================= 저장·동기화 =================
 
         private void WriteCrew(BinaryWriter w)
         {
             w.Write(_crew.Count);
-            foreach (var kv in _crew) { w.Write(kv.Key); kv.Value.Write(w); }
+            foreach (var kv in _crew) { w.Write(kv.Key); kv.Value.Write(w); kv.Value.WriteExtra(w); }
         }
 
         private void ReadCrew(BinaryReader r)
         {
             int n = r.ReadInt32();
             _crew.Clear();
-            for (int i = 0; i < n; i++) { int id = r.ReadInt32(); _crew[id] = PlayerState.Read(r); }
+            for (int i = 0; i < n; i++) { int id = r.ReadInt32(); var p = PlayerState.Read(r); p.ReadExtra(r); _crew[id] = p; }
         }
 
         /// <summary>저장 파일용: 접속 중인 사람 + 나갔던 사람 모두 이름으로</summary>

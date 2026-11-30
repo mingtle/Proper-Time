@@ -4,9 +4,27 @@ using Unity.Mathematics;
 
 namespace ProperTime.Ship
 {
-    public enum Resource { Oxygen, Water, Food, Hydrogen, Antimatter, Metal }
+    public enum Resource
+    {
+        Oxygen, Water, Food, Hydrogen, Antimatter, Metal,
+        // 재료 (kg)
+        Plastic, Copper, Silicon, Titanium, Glass, Electronics,
+        // 연구용
+        DataCore,
+        // 부품 (개수)
+        Plate, Wire, Pipe, Circuit, SolarCell,
+        // 도구 (개수)
+        TitaniumHook, StunBaton,
+    }
 
-    public enum ModuleType { DeckPlate, Solar, Battery, Recycler, Electrolyzer, Hydroponics, Tank, Reactor, AntimatterTrap }
+    public enum ModuleType
+    {
+        DeckPlate, Solar, Battery, Recycler, Electrolyzer, Hydroponics, Tank, Reactor, AntimatterTrap,
+        // 작업대
+        CraftingBench, ResearchTable,
+        // 생활·장식
+        Crate, Bed, Lamp, Table, Chair, PlantPot, Wall,
+    }
 
     /// <summary>건설 가능한 모듈 정의. 수치는 실제 우주 장비를 참고했다.</summary>
     public sealed class ModuleSpec
@@ -14,30 +32,51 @@ namespace ProperTime.Ship
         public ModuleType Type;
         public string Name;
         public string Description;
-        public double MetalCost;      // [kg]
+        public double MetalCost;      // [kg] 금속 환산 값 (예전 방식 Build·시험용)
+        public (Resource res, double amount)[] Costs;   // 직접 놓는 건설 비용
+        public bool Decor;            // 생활·장식 (기능이 거의 없다)
+        public bool Walkable;         // 걸어서 지나갈 수 있다 (낮거나 가는 것)
         public double Mass;           // [kg]
         public double PowerDraw;      // 가동 시 소비 전력 [W]
 
         public static readonly Dictionary<ModuleType, ModuleSpec> All = new Dictionary<ModuleType, ModuleSpec>
         {
-            [ModuleType.DeckPlate] = new ModuleSpec { Type = ModuleType.DeckPlate, Name = "Deck plate", MetalCost = 150, Mass = 400,
+            [ModuleType.DeckPlate] = new ModuleSpec { Type = ModuleType.DeckPlate, Costs = new[] { (Resource.Plate, 4.0) }, Name = "Deck plate", MetalCost = 150, Mass = 400,
                 Description = "2.4 m deck section. More room for modules." },
-            [ModuleType.Solar] = new ModuleSpec { Type = ModuleType.Solar, Name = "Solar array", MetalCost = 120, Mass = 300,
+            [ModuleType.Solar] = new ModuleSpec { Type = ModuleType.Solar, Costs = new[] { (Resource.Plate, 2.0), (Resource.SolarCell, 4.0), (Resource.Wire, 2.0) }, Name = "Solar array", MetalCost = 120, Mass = 300,
                 Description = "40 m² GaAs cells, 30% efficient: 16 kW at 1 AU (falls as 1/d²)." },
-            [ModuleType.Battery] = new ModuleSpec { Type = ModuleType.Battery, Name = "Battery", MetalCost = 100, Mass = 1200,
+            [ModuleType.Battery] = new ModuleSpec { Type = ModuleType.Battery, Costs = new[] { (Resource.Plate, 2.0), (Resource.Circuit, 2.0), (Resource.Wire, 4.0) }, Name = "Battery", MetalCost = 100, Mass = 1200,
                 Description = "200 kWh Li-ion (170 Wh/kg). Rides through night and shadow." },
-            [ModuleType.Recycler] = new ModuleSpec { Type = ModuleType.Recycler, Name = "Water recycler", MetalCost = 150, Mass = 800, PowerDraw = 1000,
+            [ModuleType.Recycler] = new ModuleSpec { Type = ModuleType.Recycler, Costs = new[] { (Resource.Plate, 3.0), (Resource.Pipe, 3.0), (Resource.Circuit, 1.0) }, Name = "Water recycler", MetalCost = 150, Mass = 800, PowerDraw = 1000,
                 Description = "Recovers 90% of used water (ISS WRS-class)." },
-            [ModuleType.Electrolyzer] = new ModuleSpec { Type = ModuleType.Electrolyzer, Name = "Electrolyzer", MetalCost = 150, Mass = 600, PowerDraw = 550000,
+            [ModuleType.Electrolyzer] = new ModuleSpec { Type = ModuleType.Electrolyzer, Costs = new[] { (Resource.Plate, 3.0), (Resource.Pipe, 2.0), (Resource.Circuit, 2.0), (Resource.Wire, 2.0) }, Name = "Electrolyzer", MetalCost = 150, Mass = 600, PowerDraw = 550000,
                 Description = "Water → O2 + H2 fuel, 5.5 kWh per kg. Up to 100 kg/h with 550 kW — runs on spare power only." },
-            [ModuleType.Hydroponics] = new ModuleSpec { Type = ModuleType.Hydroponics, Name = "Hydroponics bay", MetalCost = 200, Mass = 1500, PowerDraw = 6000,
+            [ModuleType.Hydroponics] = new ModuleSpec { Type = ModuleType.Hydroponics, Costs = new[] { (Resource.Plate, 3.0), (Resource.Glass, 4.0), (Resource.Pipe, 2.0) }, Name = "Hydroponics bay", MetalCost = 200, Mass = 1500, PowerDraw = 6000,
                 Description = "Grows 1.2 kg food/day, also makes 0.6 kg O₂/day." },
-            [ModuleType.Tank] = new ModuleSpec { Type = ModuleType.Tank, Name = "LH₂ tank", MetalCost = 250, Mass = 2000,
+            [ModuleType.Tank] = new ModuleSpec { Type = ModuleType.Tank, Costs = new[] { (Resource.Plate, 6.0), (Resource.Pipe, 2.0), (Resource.Titanium, 4.0) }, Name = "LH₂ tank", MetalCost = 250, Mass = 2000,
                 Description = "+20 t liquid hydrogen capacity." },
-            [ModuleType.Reactor] = new ModuleSpec { Type = ModuleType.Reactor, Name = "Fission reactor", MetalCost = 600, Mass = 6000,
+            [ModuleType.Reactor] = new ModuleSpec { Type = ModuleType.Reactor, Costs = new[] { (Resource.Plate, 20.0), (Resource.Circuit, 6.0), (Resource.Titanium, 30.0) }, Name = "Fission reactor", MetalCost = 600, Mass = 6000,
                 Description = "500 kWe reactor (Prometheus-class). Works anywhere." },
-            [ModuleType.AntimatterTrap] = new ModuleSpec { Type = ModuleType.AntimatterTrap, Name = "Antimatter trap", MetalCost = 400, Mass = 2500, PowerDraw = 5000,
+            [ModuleType.AntimatterTrap] = new ModuleSpec { Type = ModuleType.AntimatterTrap, Costs = new[] { (Resource.Plate, 10.0), (Resource.Circuit, 8.0), (Resource.Titanium, 10.0), (Resource.Wire, 10.0) }, Name = "Antimatter trap", MetalCost = 400, Mass = 2500, PowerDraw = 5000,
                 Description = "Magnetic scoop + Penning trap. Harvests antiprotons inside gas-giant magnetospheres." },
+            [ModuleType.CraftingBench] = new ModuleSpec { Type = ModuleType.CraftingBench, Name = "Crafting bench", MetalCost = 40, Mass = 150,
+                Costs = new[] { (Resource.Plate, 4.0) }, Description = "Makes circuit boards, glass, solar cells and tools." },
+            [ModuleType.ResearchTable] = new ModuleSpec { Type = ModuleType.ResearchTable, Name = "Research table", MetalCost = 40, Mass = 150,
+                Costs = new[] { (Resource.Plate, 3.0), (Resource.Wire, 2.0) }, Description = "Study samples to unlock new recipes and modules." },
+            [ModuleType.Crate] = new ModuleSpec { Type = ModuleType.Crate, Name = "Storage crate", MetalCost = 30, Mass = 100,
+                Costs = new[] { (Resource.Plate, 3.0) }, Description = "+2 t material storage. Storage can be used next to it." },
+            [ModuleType.Bed] = new ModuleSpec { Type = ModuleType.Bed, Name = "Bed", MetalCost = 20, Mass = 60, Decor = true,
+                Costs = new[] { (Resource.Plate, 2.0), (Resource.Plastic, 6.0) }, Description = "You wake up here after passing out." },
+            [ModuleType.Lamp] = new ModuleSpec { Type = ModuleType.Lamp, Name = "Lamp", MetalCost = 10, Mass = 10, Decor = true, Walkable = true, PowerDraw = 60,
+                Costs = new[] { (Resource.Plate, 1.0), (Resource.Wire, 2.0), (Resource.Glass, 1.0) }, Description = "Lights up the deck." },
+            [ModuleType.Table] = new ModuleSpec { Type = ModuleType.Table, Name = "Table", MetalCost = 20, Mass = 40, Decor = true,
+                Costs = new[] { (Resource.Plate, 2.0) }, Description = "A table for the crew." },
+            [ModuleType.Chair] = new ModuleSpec { Type = ModuleType.Chair, Name = "Chair", MetalCost = 10, Mass = 15, Decor = true, Walkable = true,
+                Costs = new[] { (Resource.Plate, 1.0), (Resource.Plastic, 2.0) }, Description = "Somewhere to sit." },
+            [ModuleType.PlantPot] = new ModuleSpec { Type = ModuleType.PlantPot, Name = "Plant pot", MetalCost = 5, Mass = 20, Decor = true, Walkable = true,
+                Costs = new[] { (Resource.Plastic, 3.0), (Resource.Water, 2.0) }, Description = "A little green on the raft." },
+            [ModuleType.Wall] = new ModuleSpec { Type = ModuleType.Wall, Name = "Wall panel", MetalCost = 30, Mass = 120, Decor = true,
+                Costs = new[] { (Resource.Plate, 3.0) }, Description = "A wall with a window. Blocks the way." },
         };
     }
 
@@ -51,6 +90,7 @@ namespace ProperTime.Ship
         public double MagnetosphereStrength; // 목성 = 1
         public double MiningWaterRate;     // 착륙 지점에서 얻을 수 있는 물 [kg/s] (드릴 가동 시)
         public double MiningMetalRate;     // [kg/s]
+        public (Resource res, double rate)[] MiningExtra; // 그 천체에서만 나는 광물 [kg/s]
         public bool Drilling;
     }
 
@@ -87,6 +127,8 @@ namespace ProperTime.Ship
         public readonly Dictionary<Resource, double> Amount = new Dictionary<Resource, double>();
         public readonly List<(int2 cell, ModuleType type)> Modules = new List<(int2, ModuleType)>();
         public readonly HashSet<int2> DeckCells = new HashSet<int2>();
+        /// <summary>미소 운석에 맞아 고장 난 모듈의 칸 (작동하지 않는다, 망치로 고친다)</summary>
+        public readonly HashSet<int2> Broken = new HashSet<int2>();
         public bool CabinAirOut;             // 거주 모듈 산소가 바닥남 (안에 있는 승무원이 질식)
         public double BatteryEnergy;         // [J]
         public double PowerGeneration, PowerDemand; // 최근 값 [W]
@@ -104,6 +146,9 @@ namespace ProperTime.Ship
             for (int z = -2; z <= 1; z++)
                 DeckCells.Add(new int2(x, z));
             // 출발 보급: 산소 7일, 물 4일, 식량 10일분, 수소 8 t, 반물질 연료 1.5 t, 금속 100 kg
+            foreach (Resource r in Enum.GetValues(typeof(Resource))) Amount[r] = 0;
+            Amount[Resource.Plastic] = 10;
+            Amount[Resource.Copper] = 6;
             Amount[Resource.Oxygen] = 0.84 * 7;
             Amount[Resource.Water] = 10;
             Amount[Resource.Food] = 10;
@@ -113,7 +158,9 @@ namespace ProperTime.Ship
             BatteryEnergy = 0.5 * BatteryCapacity;
         }
 
-        public int Count(ModuleType t) { int n = 0; foreach (var m in Modules) if (m.type == t) n++; return n; }
+        /// <summary>작동 중인 모듈 수 (고장 난 것은 빼고)</summary>
+        public int Count(ModuleType t) { int n = 0; foreach (var m in Modules) if (m.type == t && !Broken.Contains(m.cell)) n++; return n; }
+        public int CountBuilt(ModuleType t) { int n = 0; foreach (var m in Modules) if (m.type == t) n++; return n; }
 
         // ---- 용량 ----
         public double Capacity(Resource r)
@@ -125,8 +172,12 @@ namespace ProperTime.Ship
                 case Resource.Food: return 400;
                 case Resource.Hydrogen: return 20000 + 20000 * Count(ModuleType.Tank);
                 case Resource.Antimatter: return 2000 + 30000 * Count(ModuleType.AntimatterTrap);
-                case Resource.Metal: return 5000;
-                default: return 0;
+                case Resource.Metal: return 5000 + 2000 * Count(ModuleType.Crate);
+                default:
+                    var cat = ItemInfo.Of(r).Category;
+                    if (cat == ItemCategory.Material) return 2000 + 2000 * Count(ModuleType.Crate);
+                    if (cat == ItemCategory.Part) return 300 + 300 * Count(ModuleType.Crate);
+                    return 50;
             }
         }
 
@@ -205,7 +256,7 @@ namespace ProperTime.Ship
                     var cells = new List<int2>(DeckCells);
                     cells.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
                     foreach (var c in cells) h = h * 31 + c.x * 1009 + c.y;
-                    foreach (var (c, t) in Modules) h = h * 31 + (c.x * 1009 + c.y) * 17 + (int)t;
+                    foreach (var (c, t) in Modules) h = h * 31 + (c.x * 1009 + c.y) * 17 + (int)t + (Broken.Contains(c) ? 7919 : 0);
                     return h;
                 }
             }
@@ -269,6 +320,8 @@ namespace ProperTime.Ship
             {
                 Add(Resource.Water, env.MiningWaterRate * running["drill"] * dt);
                 Add(Resource.Metal, env.MiningMetalRate * running["drill"] * dt);
+                if (env.MiningExtra != null)
+                    foreach (var (res, rate) in env.MiningExtra) Add(res, rate * running["drill"] * dt);
             }
 
             // 3. 반물질 수집
@@ -382,7 +435,7 @@ namespace ProperTime.Ship
         /// 철거: 칸에 모듈이 있으면 모듈을, 없으면 (기본 갑판이 아닌) 갑판 판을 뜯는다.
         /// 갑판 판은 떼어내도 나머지 갑판이 서로 이어져 있을 때만. 금속의 절반을 돌려받는다 (돌려받을 양 반환, 실패 시 −1).
         /// </summary>
-        public double Demolish(int2 cell, out string what)
+        public (Resource res, double amount)[] Demolish(int2 cell, out string what)
         {
             what = "";
             for (int i = 0; i < Modules.Count; i++)
@@ -390,16 +443,29 @@ namespace ProperTime.Ship
                 {
                     var t = Modules[i].type;
                     Modules.RemoveAt(i);
+                    Broken.Remove(cell);
                     Version++;
                     what = ModuleSpec.All[t].Name;
-                    return ModuleSpec.All[t].MetalCost * 0.5;
+                    return Refund(t);
                 }
-            if (!DeckCells.Contains(cell) || IsBaseCell(cell)) return -1;
+            if (!DeckCells.Contains(cell) || IsBaseCell(cell)) return null;
             DeckCells.Remove(cell);
-            if (!DeckConnected()) { DeckCells.Add(cell); return -1; }
+            if (!DeckConnected()) { DeckCells.Add(cell); return null; }
             Version++;
             what = ModuleSpec.All[ModuleType.DeckPlate].Name;
-            return ModuleSpec.All[ModuleType.DeckPlate].MetalCost * 0.5;
+            return Refund(ModuleType.DeckPlate);
+        }
+
+        /// <summary>철거하면 비용의 절반을 돌려받는다 (부품은 내림)</summary>
+        public static (Resource res, double amount)[] Refund(ModuleType t)
+        {
+            var list = new List<(Resource, double)>();
+            foreach (var (res, amount) in ModuleSpec.All[t].Costs)
+            {
+                double back = ItemInfo.Of(res).Unit ? Math.Floor(amount * 0.5) : amount * 0.5;
+                if (back > 0) list.Add((res, back));
+            }
+            return list.ToArray();
         }
 
         private bool DeckConnected()

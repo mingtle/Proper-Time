@@ -1,4 +1,5 @@
 using System;
+using ProperTime.Audio;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -27,7 +28,7 @@ namespace ProperTime.Demo
     {
         private enum Menu { None, Main, Connecting, Pause, Settings }
 
-        private enum Cmd : byte { SetWarp, SetTarget, ToggleAutopilot, SetSas, Hook, ToggleDrill, Build, Travel, TakeHelm, UseItem, Refill, Deposit, Take, Place, Demolish }
+        private enum Cmd : byte { SetWarp, SetTarget, ToggleAutopilot, SetSas, Hook, ToggleDrill, Build, Travel, TakeHelm, UseItem, Refill, Deposit, Take, Place, Demolish, Repair, Craft, Research, MoveSlot, DepositSlot, HitDrone, PullTether, Revive, ShareO2, Grab, Ping }
 
         private struct Command
         {
@@ -83,6 +84,7 @@ namespace ProperTime.Demo
         // 명령줄 (테스트용)
         private bool _cmdHost, _cmdJoin, _cmdTest, _cmdTestSent, _cmdSteam, _cmdSettings;
         private Vector2? _cmdLook;
+        private bool _cmdSeat, _cmdSandbox, _cmdFloat, _cmdPause;
         private string _cmdJoinAddress, _cmdLoad;
 
         private bool IsClient => _net != null && !_net.IsHost;
@@ -112,6 +114,13 @@ namespace ProperTime.Demo
                     case "-slot": if (next != null && int.TryParse(next, out int sl)) _hotbar = sl; break;
                     case "-pick": if (next != null && int.TryParse(next, out int pk)) _buildChoice = pk; break;
                     case "-storage": _storageOpen = true; break;
+                    case "-outside": _outsideView = true; break;
+                    case "-seat": _cmdSeat = true; break;
+                    case "-sandbox": _cmdSandbox = true; break;
+                    case "-float": _cmdFloat = true; break;
+                    case "-pause": _cmdPause = true; break;
+                    case "-drone": _nextDrone = 2; break;
+                    case "-tab": if (next != null && int.TryParse(next, out int tb)) { _invTab = tb; _storageOpen = true; } break;
                     case "-settings": if (next != null && int.TryParse(next, out int tab)) { _settingsTab = tab; _cmdSettings = true; } break;
                     case "-autosave": if (next != null && float.TryParse(next, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sec)) AutosaveInterval = sec; break;
                 }
@@ -162,7 +171,8 @@ namespace ProperTime.Demo
             _localId = 0;
             _helmId = 0;
             _players[0] = _playerName;
-            if (loaded != null) RestoreCrew(loaded);
+            _unlocked.Clear(); _looted.Clear();
+            if (loaded != null) { RestoreCrew(loaded); RestoreRaft(loaded); }
             CrewJoined(0, _playerName);
             if (openToFriends)
             {
@@ -190,6 +200,17 @@ namespace ProperTime.Demo
             _autosaveTimer = AutosaveInterval;
             SpawnWalker(0);
             if (_cmdLook.HasValue) { _walker.Yaw = _cmdLook.Value.x; _walker.Pitch = _cmdLook.Value.y; }
+            if (_cmdSeat) _seated = true;
+            if (_cmdSandbox) Sandbox();
+            if (_cmdPause) _menu = Menu.Pause;
+            if (_cmdFloat)
+            {
+                _walker.Position = new Vector3(4.6f, ProperTime.Player.ShipLayout.DeckTop, 0.5f);
+                _walker.ClipAnchor(Layout);
+                _walker.Position = new Vector3(12f, 3f, 2f);
+                _walker.Grounded = false;
+                _walker.Velocity = Vector3.zero;
+            }
             if (_cmdSettings) OpenSettings(Menu.None);
         }
 
@@ -315,6 +336,9 @@ namespace ProperTime.Demo
                 case Cmd.UseItem: case Cmd.Refill: case Cmd.Deposit: case Cmd.Take: case Cmd.Place: case Cmd.Demolish:
                     CrewCommand(c, from);
                     break;
+                case Cmd.Repair:
+                    RepairCommand(new int2(c.V.x, c.V.y), from);
+                    break;
                 case Cmd.SetWarp:
                     int maxWarp = _cruise != null ? WarpLevels.Length - 1 : MaxSystemWarpIndex;
                     _warpIndex = math.clamp(c.I0, 0, maxWarp);
@@ -330,13 +354,13 @@ namespace ProperTime.Demo
                     _attitude.Mode = (SasMode)c.I0;
                     break;
                 case Cmd.Hook:
-                    if (_debris.TryHook(_shipPos)) { _hookerId = from; ShowMessage("{0} threw the hook!", NameOf(from)); }
-                    else
-                    {
-                        var n = _debris.Nearest(_shipPos, out double d);
-                        if (n == null) NotifyPlayer(from, "No debris nearby");
-                        else NotifyPlayer(from, "Nearest debris {0} m — hook reaches {1} m", d.ToString("N0"), DebrisField.HookRange.ToString("N0"));
-                    }
+                    HookCommand(c, from);
+                    break;
+                case Cmd.Craft: case Cmd.Research: case Cmd.MoveSlot: case Cmd.DepositSlot: case Cmd.HitDrone:
+                    RaftCommand(c, from);
+                    break;
+                case Cmd.PullTether: case Cmd.Revive: case Cmd.ShareO2: case Cmd.Grab: case Cmd.Ping:
+                    CoopCommand(c, from);
                     break;
                 case Cmd.ToggleDrill:
                     if (_landedOn == null) NotifyPlayer(from, "Land first to drill.");
@@ -565,6 +589,9 @@ namespace ProperTime.Demo
                 _debris.Write(w);
                 WriteAvatars(w);
                 WriteCrew(w);
+                WriteHazards(w);
+                WriteRaft(w);
+                WriteCoop(w);
                 w.Write(_res.PowerGeneration); w.Write(_res.PowerDemand); w.Write(_res.LastWarning ?? "");
             }
             return ms.ToArray();
@@ -583,6 +610,9 @@ namespace ProperTime.Demo
             _debris.ApplyRemote(r);
             ReadAvatars(r);
             ReadCrew(r);
+            ReadHazards(r);
+            ReadRaft(r);
+            ReadCoop(r);
             CheckSeat();
             _res.PowerGeneration = r.ReadDouble();
             _res.PowerDemand = r.ReadDouble();
@@ -611,9 +641,11 @@ namespace ProperTime.Demo
             foreach (Resource res in Enum.GetValues(typeof(Resource))) s.Resources[(int)res] = _res.Amount[res];
             s.DeckCells.AddRange(_res.DeckCells);
             foreach (var (cell, type) in _res.Modules) s.Modules.Add((cell, (int)type));
+            s.Broken.AddRange(_res.Broken);
             Array.Copy(_objectivesProgress, s.Objectives, Math.Min(_objectivesProgress.Length, s.Objectives.Length));
             foreach (var kv in _players) s.CrewNames.Add(kv.Value);
             CaptureCrew(s);
+            CaptureRaft(s);
 
             if (_autopilot != null)
             {
@@ -679,6 +711,8 @@ namespace ProperTime.Demo
             foreach (var c in s.DeckCells) _res.DeckCells.Add(c);
             _res.Modules.Clear();
             foreach (var (c, t) in s.Modules) _res.Modules.Add((c, (ModuleType)t));
+            _res.Broken.Clear();
+            foreach (var c in s.Broken) _res.Broken.Add(c);
             _res.Crew = Math.Max(1, IsClient ? _players.Count : _players.Count);
 
             if (s.Autopilot && s.ApTarget >= 0 && s.ApTarget < _system.Bodies.Count)
@@ -729,186 +763,310 @@ namespace ProperTime.Demo
 
         // ================= 메뉴 화면 =================
 
+        // ================= 메뉴 (메인·접속 중·일시정지) =================
+
+        private int _mainPage;   // 0 처음, 1 새 세계, 2 불러오기, 3 참가
+
         private void DrawMenus(GUIStyle baseStyle)
         {
             if (_menu == Menu.None) return;
+            EnsureUiKit();
+            var b = baseStyle;
             if (_menu == Menu.Settings)
             {
-                Panel(new Rect(0, 0, Screen.width, Screen.height), _settingsReturn == Menu.Main ? 0.85f : 0.55f);
+                Panel(new Rect(0, 0, Screen.width, Screen.height), _settingsReturn == Menu.Main ? 0.6f : 0.5f);
                 DrawSettings(baseStyle);
                 return;
             }
-            Panel(new Rect(0, 0, Screen.width, Screen.height), _menu == Menu.Pause ? 0.55f : 0.8f);
-            var title = new GUIStyle(baseStyle) { fontSize = 42, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-            var sub = new GUIStyle(baseStyle) { fontSize = 14, alignment = TextAnchor.MiddleCenter };
-            sub.normal.textColor = new Color(0.7f, 0.75f, 0.85f);
-            var label = new GUIStyle(baseStyle) { fontSize = 14 };
-            var btn = new GUIStyle(GUI.skin.button) { fontSize = 15 };
-            var field = new GUIStyle(GUI.skin.textField) { fontSize = 15 };
-            float cx = Screen.width * 0.5f;
+            if (_menu == Menu.Connecting) { DrawConnecting(b); return; }
+            if (_menu == Menu.Pause) { DrawPause(b); return; }
+            DrawMainMenu(b);
+        }
 
-            if (_menu == Menu.Connecting)
+        private void DrawLogo(GUIStyle b, float x, float y, float size = 1f)
+        {
+            Stripes(new Rect(x, y, 120 * size, 8 * size));
+            GUI.Label(new Rect(x + 128 * size, y - 6 * size, 400, 20 * size), Loc.T("RAFT-CLASS VESSEL · CREW 1–6"), Style(b, (int)(11 * size), UiMuted, TextAnchor.MiddleLeft, true));
+            var logo = Style(b, (int)(64 * size), UiCream, TextAnchor.MiddleLeft, true);
+            var shadow = Style(b, (int)(64 * size), new Color(0, 0, 0, 0.5f), TextAnchor.MiddleLeft, true);
+            GUI.Label(new Rect(x + 4, y + 20 * size + 4, 700, 80 * size), "PROPER TIME", shadow);
+            GUI.Label(new Rect(x, y + 20 * size, 700, 80 * size), "PROPER TIME", logo);
+            Fill(new Rect(x + 4, y + 98 * size, 380 * size, 4 * size), UiAmber, 2);
+            GUI.Label(new Rect(x, y + 106 * size, 700, 26 * size), Loc.T("A raft between the stars — real orbits, real relativity"), Style(b, (int)(15 * size), UiMuted, TextAnchor.MiddleLeft));
+        }
+
+        private void DrawMainMenu(GUIStyle b)
+        {
+            SideShade(0.92f, Mathf.Min(760, Screen.width * 0.6f));
+            float lx = 64, ly = Mathf.Max(40, Screen.height * 0.09f);
+            DrawLogo(b, lx, ly);
+
+            // 왼쪽: 큰 버튼 목록
+            _saveList ??= SaveFiles.List();
+            float by = ly + 170, bw = 340, bh = 52, gap = 10;
+            GUI.enabled = _saveList.Count > 0;
+            string latest = _saveList.Count > 0 ? _saveList[0].WorldName : Loc.T("(no saves yet)");
+            if (UiButton(new Rect(lx, by, bw, bh + 8), b, Loc.T("Continue"), Btn.Primary, latest, "01") && _saveList.Count > 0)
             {
-                GUI.Label(new Rect(0, Screen.height * 0.4f, Screen.width, 40),
-                          _net is SteamTransport ? Loc.T("Joining through Steam…") : Loc.T("Connecting…"), new GUIStyle(title) { fontSize = 26 });
-                GUI.Label(new Rect(0, Screen.height * 0.4f + 46, Screen.width, 24),
-                          Loc.T(_net?.State == NetSession.ClientState.Connected ? "Connected — waiting for the world" : "Reaching the host"), sub);
-                if (GUI.Button(new Rect(cx - 80, Screen.height * 0.4f + 90, 160, 34), Loc.T("Cancel"), btn))
+                try { var loaded = SaveFiles.Load(_saveList[0].FileName); _players[0] = _playerName; BeginHost(loaded, _openToFriends); }
+                catch (Exception ex) { _menuError = Loc.F("Could not load: {0}", ex.Message); }
+            }
+            GUI.enabled = true;
+            by += bh + 8 + gap;
+            string[] names = { "New world", "Load a world", "Join a friend", "Settings", "Quit game" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                bool selected = (i == 0 && _mainPage == 1) || (i == 1 && _mainPage == 2) || (i == 2 && _mainPage == 3);
+                var r = new Rect(lx + (selected ? 10 : 0), by, bw, bh);
+                if (selected) Fill(new Rect(lx - 14, by + 10, 6, bh - 20), UiAmber, 3);
+                if (UiButton(r, b, Loc.T(names[i]), i == 4 ? Btn.Ghost : Btn.Secondary, null, $"0{i + 2}"))
                 {
-                    _net?.Dispose(); _net = null; _menu = Menu.Main;
+                    switch (i)
+                    {
+                        case 0: _mainPage = 1; break;
+                        case 1: _mainPage = 2; _saveList = SaveFiles.List(); break;
+                        case 2: _mainPage = 3; break;
+                        case 3: OpenSettings(Menu.Main); break;
+                        case 4: Application.Quit(); break;
+                    }
                 }
-                return;
+                by += bh + gap;
             }
 
-            if (_menu == Menu.Pause)
-            {
-                GUI.Label(new Rect(0, 80, Screen.width, 50), Loc.T("PAUSED"), new GUIStyle(title) { fontSize = 32 });
-                bool shared = _net != null && _players.Count > 1;
-                GUI.Label(new Rect(0, 126, Screen.width, 22), Loc.T(shared ? "Others are still playing — the world keeps running." : "The world is paused."), sub);
-                float y = 166;
-                if (GUI.Button(new Rect(cx - 150, y, 300, 38), Loc.T("Resume"), btn)) _menu = Menu.None;
-                y += 46;
-                if (_net is SteamTransport steamHost && steamHost.IsHost)
-                {
-                    if (GUI.Button(new Rect(cx - 150, y, 300, 38), Loc.T("Invite Steam friends"), btn)) steamHost.OpenInviteDialog();
-                    y += 46;
-                }
-                GUI.enabled = !IsClient;
-                if (GUI.Button(new Rect(cx - 150, y, 300, 38), IsClient ? Loc.T("Save (host only)") : Loc.F("Save '{0}'", _worldName), btn)) SaveGame(auto: false);
-                GUI.enabled = true;
-                y += 46;
-                if (GUI.Button(new Rect(cx - 150, y, 300, 38), Loc.T("Settings"), btn)) OpenSettings(Menu.Pause);
-                y += 46;
-                if (GUI.Button(new Rect(cx - 150, y, 300, 38), Loc.T(IsClient ? "Leave the raft" : "Quit to main menu"), btn))
-                {
-                    if (!IsClient && !_gameOver && !_won) SaveGame(auto: true);
-                    LeaveToMenu(IsClient ? "" : Loc.F("Saved '{0}'", _worldName));
-                }
-                y += 58;
-                DrawPartyInfo(new Rect(cx - 280, y, 560, 230), label);
-                return;
-            }
+            // 알림·오류
+            float ny = by + 6;
+            if (s_menuNotice.Length > 0) { GUI.Label(new Rect(lx, ny, 520, 22), s_menuNotice, Style(b, 14, UiAmber, TextAnchor.MiddleLeft)); ny += 22; }
+            if (_menuError.Length > 0) GUI.Label(new Rect(lx, ny, 560, 22), _menuError, Style(b, 14, UiRed, TextAnchor.MiddleLeft));
 
-            // ---- 메인 메뉴 ----
-            GUI.Label(new Rect(0, 46, Screen.width, 60), "PROPER TIME", title);
-            GUI.Label(new Rect(0, 104, Screen.width, 22), Loc.T("A raft between the stars — real orbits, real relativity"), sub);
-            float noticeY = 130;
-            if (s_menuNotice.Length > 0)
-            {
-                var n = new GUIStyle(sub) { fontSize = 15 }; n.normal.textColor = new Color(1f, 0.8f, 0.4f);
-                GUI.Label(new Rect(0, noticeY, Screen.width, 22), s_menuNotice, n);
-                noticeY += 22;
-            }
-            if (_menuError.Length > 0)
-            {
-                var e = new GUIStyle(sub) { fontSize = 15 }; e.normal.textColor = new Color(1f, 0.45f, 0.35f);
-                GUI.Label(new Rect(0, noticeY, Screen.width, 22), _menuError, e);
-            }
-
-            float top = 186, colW = 400, gap = 30;
-            float leftX = cx - colW - gap * 0.5f, rightX = cx + gap * 0.5f;
-            GUI.Label(new Rect(leftX, top, 120, 24), Loc.T("Your name"), label);
-            string newName = GUI.TextField(new Rect(leftX + 120, top - 2, colW - 120, 28), _playerName, 20, field);
+            // 아래 왼쪽: 대원 이름표
+            var tag = new Rect(lx, Screen.height - 92, 420, 64);
+            Fill(tag, UiCard, 10); Outline(tag, UiLine, 1.5f, 10);
+            Fill(new Rect(tag.x + 14, tag.y + 14, 36, 36), CrewColors[0], 18);
+            GUI.Label(new Rect(tag.x + 14, tag.y + 14, 36, 36), _playerName.Length > 0 ? _playerName.Substring(0, 1).ToUpper() : "?", Style(b, 18, new Color(0.1f, 0.08f, 0.03f), TextAnchor.MiddleCenter, true));
+            GUI.Label(new Rect(tag.x + 62, tag.y + 6, 200, 18), Loc.T("Crew name"), Style(b, 11, UiMuted, TextAnchor.MiddleLeft));
+            string newName = UiTextField(new Rect(tag.x + 60, tag.y + 24, 200, 30), _playerName, 20);
             if (newName != _playerName) { _playerName = newName; _settings.PlayerName = newName; _settings.Save(); }
+            bool steam = SteamService.Initialized;
+            var pill = new Rect(tag.x + 272, tag.y + 20, 134, 24);
+            Fill(pill, steam ? new Color(0.2f, 0.5f, 0.75f, 0.9f) : new Color(1, 1, 1, 0.1f), 12);
+            GUI.Label(pill, steam ? "Steam ● " + Loc.T("online") : Loc.T("Offline (IP)"), Style(b, 11, UiCream, TextAnchor.MiddleCenter, true));
+            GUI.Label(new Rect(Screen.width - 260, Screen.height - 30, 244, 20), Loc.T("Development build") + " · v0.4", Style(b, 11, new Color(1, 1, 1, 0.4f), TextAnchor.MiddleRight));
 
-            // 왼쪽: 새 세계 / 저장된 세계 (호스트)
-            float y2 = top + 44;
-            GUI.Label(new Rect(leftX, y2, colW, 24), Loc.T("HOST A RAFT (you own and save the world)"), new GUIStyle(label) { fontStyle = FontStyle.Bold });
-            y2 += 28;
-            GUI.Label(new Rect(leftX, y2, 120, 24), Loc.T("World name"), label);
-            _worldName = GUI.TextField(new Rect(leftX + 120, y2 - 2, colW - 120, 28), _worldName, 32, field);
-            y2 += 34;
-            _openToFriends = GUI.Toggle(new Rect(leftX, y2, colW, 24), _openToFriends, "  " + Loc.F("Let friends join (up to {0} players)", NetSession.MaxPlayers));
-            y2 += 32;
-            if (GUI.Button(new Rect(leftX, y2, colW, 38), Loc.T("New world"), btn))
+            // 오른쪽 카드
+            float cw = Mathf.Min(560, Screen.width - 520), ch = Mathf.Min(520, Screen.height - 160);
+            var card = new Rect(Screen.width - cw - 70, Mathf.Max(90, (Screen.height - ch) * 0.5f), cw, ch);
+            switch (_mainPage)
+            {
+                case 1: DrawNewWorldCard(b, card); break;
+                case 2: DrawLoadCard(b, card); break;
+                case 3: DrawJoinCard(b, card); break;
+                default: DrawWelcomeCard(b, card); break;
+            }
+        }
+
+        private void DrawWelcomeCard(GUIStyle b, Rect card)
+        {
+            var c = Card(card, b, Loc.T("Ship's log"), "LOG 001");
+            float y = c.y + 4;
+            var body = Style(b, 14, UiCream, TextAnchor.UpperLeft); body.wordWrap = true;
+            GUI.Label(new Rect(c.x, y, c.width, 70), Loc.T("Your raft drifts in low Earth orbit with a week of air. Catch the junk that floats past, build, research — and one day, cross to another star."), body);
+            y += 82;
+            (string key, string text)[] tips =
+            {
+                ("F", "Hold and release to throw the hook"), ("Tab", "Pack, crafting and research"),
+                ("1", "Hammer: build and repair"), ("R", "Reel in your lifeline"), ("🖱", "Middle click: ping a spot for your crew"),
+            };
+            GUI.Label(new Rect(c.x, y, c.width, 22), Loc.T("FIRST STEPS"), Style(b, 12, UiAmber, TextAnchor.MiddleLeft, true));
+            y += 28;
+            foreach (var (key, text) in tips)
+            {
+                KeyCap(new Rect(c.x, y, key.Length > 2 ? 52 : 36, 28), key == "🖱" ? "M3" : key);
+                GUI.Label(new Rect(c.x + 64, y, c.width - 64, 28), Loc.T(text), Style(b, 14, UiCream, TextAnchor.MiddleLeft));
+                y += 36;
+            }
+            y += 6;
+            var tip = new Rect(c.x, c.yMax - 64, c.width, 58);
+            Fill(tip, new Color(UiTeal.r, UiTeal.g, UiTeal.b, 0.12f), 8);
+            var tipStyle = Style(b, 13, UiCream, TextAnchor.MiddleLeft); tipStyle.wordWrap = true;
+            GUI.Label(new Rect(tip.x + 14, tip.y, tip.width - 28, tip.height), Loc.T("Co-op: the host owns and saves the world. Up to 6 crew — invite Steam friends from the pause menu."), tipStyle);
+        }
+
+        private void DrawNewWorldCard(GUIStyle b, Rect card)
+        {
+            var c = Card(card, b, Loc.T("New world"), "NEW");
+            float y = c.y + 6;
+            GUI.Label(new Rect(c.x, y, 200, 20), Loc.T("World name"), Style(b, 12, UiMuted, TextAnchor.MiddleLeft));
+            _worldName = UiTextField(new Rect(c.x, y + 22, c.width, 36), _worldName, 32);
+            y += 74;
+            GUI.Label(new Rect(c.x, y, 300, 24), Loc.F("Let friends join (up to {0} players)", NetSession.MaxPlayers), Style(b, 14, UiCream, TextAnchor.MiddleLeft));
+            _openToFriends = UiToggle(new Rect(c.xMax - 50, y, 50, 24), _openToFriends);
+            y += 40;
+            GUI.Label(new Rect(c.x, y, 300, 20), Loc.T("Survival pace (host)"), Style(b, 12, UiMuted, TextAnchor.MiddleLeft));
+            int pace = UiSegment(new Rect(c.x, y + 22, c.width, 34), _settings.SurvivalPace, new[] { Loc.T("Realistic ×1"), "×6", Loc.T("Adventure ×24"), Loc.T("Hard ×60") });
+            if (pace != _settings.SurvivalPace) { _settings.SurvivalPace = pace; _settings.Save(); }
+            var note = Style(b, 12, UiMuted, TextAnchor.UpperLeft); note.wordWrap = true;
+            GUI.Label(new Rect(c.x, y + 62, c.width, 40), Loc.F("Body clock: one day of hunger and thirst takes {0}; the suit lasts {1}.",
+                FormatPace(24 * 60 / _settings.Pace), FormatPace(8 * 60 / _settings.Pace)), note);
+            if (UiButton(new Rect(c.x, c.yMax - 56, c.width, 52), b, Loc.T("Launch the raft"), Btn.Primary))
             {
                 _players[0] = _playerName;
                 BeginHost(null, _openToFriends);
             }
-            y2 += 50;
-            GUI.Label(new Rect(leftX, y2, colW, 22), Loc.T("Saved worlds"), label);
-            y2 += 24;
-            _saveList ??= SaveFiles.List();
-            var view = new Rect(leftX, y2, colW, Screen.height - y2 - 90);
-            var content = new Rect(0, 0, colW - 20, Math.Max(_saveList.Count * 40, 30));
-            _saveScroll = GUI.BeginScrollView(view, _saveScroll, content);
-            if (_saveList.Count == 0) GUI.Label(new Rect(4, 4, colW, 22), Loc.T("(none yet)"), label);
+        }
+
+        private void DrawLoadCard(GUIStyle b, Rect card)
+        {
+            var c = Card(card, b, Loc.T("Saved worlds"), $"{_saveList.Count}");
+            if (_saveList.Count == 0) { GUI.Label(new Rect(c.x, c.y + 10, c.width, 24), Loc.T("(none yet)"), Style(b, 14, UiMuted, TextAnchor.MiddleLeft)); return; }
+            var view = new Rect(c.x, c.y, c.width, c.height);
+            float rowH = 70;
+            _saveScroll = GUI.BeginScrollView(view, _saveScroll, new Rect(0, 0, c.width - 18, _saveList.Count * rowH));
             for (int i = 0; i < _saveList.Count; i++)
             {
                 var info = _saveList[i];
+                var r = new Rect(0, i * rowH, c.width - 22, rowH - 8);
+                bool hover = r.Contains(Event.current.mousePosition);
+                Fill(r, hover ? UiCard2 * new Color(1.3f, 1.3f, 1.3f, 1) : UiCard2, 8);
+                if (hover) Fill(new Rect(r.x, r.y + 10, 4, r.height - 20), UiAmber, 2);
                 var date = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc).AddSeconds(Math.Min(info.GalaxyTime, 2.5e11));
-                string text = $"{info.WorldName}   ·   {Loc.F("galaxy {0}", date.ToString("yyyy-MM-dd"))}   ·   {(info.AtSun ? "Sol" : Loc.T("other star"))}   ·   {Loc.F("saved {0}", info.SavedAt.ToString("MM-dd HH:mm"))}";
-                if (GUI.Button(new Rect(0, i * 40, content.width, 36), text, new GUIStyle(btn) { fontSize = 12, alignment = TextAnchor.MiddleLeft }))
+                GUI.Label(new Rect(r.x + 16, r.y + 6, r.width - 140, 26), info.WorldName, Style(b, 16, UiCream, TextAnchor.MiddleLeft, true));
+                GUI.Label(new Rect(r.x + 16, r.y + 32, r.width - 32, 22),
+                    $"{(info.AtSun ? "Sol" : Loc.T("other star"))} · {Loc.F("galaxy {0}", date.ToString("yyyy-MM-dd"))} · {Loc.F("saved {0}", info.SavedAt.ToString("MM-dd HH:mm"))}",
+                    Style(b, 12, UiMuted, TextAnchor.MiddleLeft));
+                GUI.Label(new Rect(r.xMax - 110, r.y, 96, r.height), Loc.T("Load") + "  ›", Style(b, 14, hover ? UiAmber : UiMuted, TextAnchor.MiddleRight, true));
+                if (GUI.Button(r, GUIContent.none, GUIStyle.none))
                 {
-                    try
-                    {
-                        var loaded = SaveFiles.Load(info.FileName);
-                        _players[0] = _playerName;
-                        BeginHost(loaded, _openToFriends);
-                    }
+                    Sfx(SoundId.Click, 0.6f);
+                    try { var loaded = SaveFiles.Load(info.FileName); _players[0] = _playerName; BeginHost(loaded, _openToFriends); }
                     catch (Exception ex) { _menuError = Loc.F("Could not load: {0}", ex.Message); }
                 }
             }
             GUI.EndScrollView();
-
-            // 오른쪽: 참가
-            float y3 = top + 44;
-            GUI.Label(new Rect(rightX, y3, colW, 24), Loc.T("JOIN A FRIEND'S RAFT"), new GUIStyle(label) { fontStyle = FontStyle.Bold });
-            y3 += 30;
-            var help = new GUIStyle(label) { fontSize = 13, wordWrap = true };
-            help.normal.textColor = new Color(0.75f, 0.78f, 0.85f);
-            var steamStyle = new GUIStyle(help) { fontSize = 14 };
-            steamStyle.normal.textColor = SteamService.Initialized ? new Color(0.55f, 0.85f, 1f) : new Color(1f, 0.75f, 0.45f);
-            string steamLine = SteamService.Initialized
-                ? Loc.F("Steam: signed in as {0}. Friends join through Steam invites (Shift+Tab, or Invite in the pause menu).", SteamService.PersonaName)
-                : Loc.F("Steam unavailable ({0}) — using direct IP connection.", SteamService.InitError);
-            GUI.Label(new Rect(rightX, y3, colW, 60), steamLine, steamStyle);
-            y3 += 66;
-            GUI.Label(new Rect(rightX, y3, 120, 24), Loc.T("Host address"), label);
-            _joinAddress = GUI.TextField(new Rect(rightX + 120, y3 - 2, colW - 120, 28), _joinAddress, 64, field);
-            y3 += 40;
-            if (GUI.Button(new Rect(rightX, y3, colW, 38), Loc.T("Join by address"), btn))
-            {
-                _menuError = "";
-                s_menuNotice = "";
-                BeginJoin(_joinAddress);
-            }
-            y3 += 52;
-            GUI.Label(new Rect(rightX, y3, colW, 120),
-                Loc.T("The host's world is the one that is played and saved — like Raft.") + "\n" +
-                Loc.F("Without Steam: on the same Wi-Fi use the host's local address; over the internet the host forwards TCP port {0}.", _port), help);
-
-            // 아래: 설정 · 종료
-            float by = Screen.height - 70;
-            if (GUI.Button(new Rect(cx - 210, by, 200, 40), Loc.T("Settings"), btn)) OpenSettings(Menu.Main);
-            if (GUI.Button(new Rect(cx + 10, by, 200, 40), Loc.T("Quit game"), btn)) Application.Quit();
         }
 
-        private void DrawPartyInfo(Rect r, GUIStyle label)
+        private void DrawJoinCard(GUIStyle b, Rect card)
         {
-            Panel(r, 0.5f);
-            float y = r.y + 8;
-            var bold = new GUIStyle(label) { fontStyle = FontStyle.Bold };
-            GUI.Label(new Rect(r.x + 12, y, r.width, 22), Loc.F("CREW {0}/{1}  ·  world '{2}'", _players.Count, NetSession.MaxPlayers, _worldName), bold);
-            y += 26;
+            var c = Card(card, b, Loc.T("Join a friend"), "CO-OP");
+            float y = c.y + 4;
+            bool steam = SteamService.Initialized;
+            var box = new Rect(c.x, y, c.width, 70);
+            Fill(box, steam ? new Color(0.2f, 0.5f, 0.75f, 0.18f) : new Color(1f, 0.6f, 0.2f, 0.12f), 8);
+            var st = Style(b, 13, UiCream, TextAnchor.MiddleLeft); st.wordWrap = true;
+            GUI.Label(new Rect(box.x + 14, box.y, box.width - 28, box.height), steam
+                ? Loc.F("Steam: signed in as {0}. Friends join through Steam invites (Shift+Tab, or Invite in the pause menu).", SteamService.PersonaName)
+                : Loc.F("Steam unavailable ({0}) — using direct IP connection.", SteamService.InitError), st);
+            y += 86;
+            GUI.Label(new Rect(c.x, y, 200, 20), Loc.T("Host address"), Style(b, 12, UiMuted, TextAnchor.MiddleLeft));
+            _joinAddress = UiTextField(new Rect(c.x, y + 22, c.width - 150, 38), _joinAddress, 64);
+            if (UiButton(new Rect(c.xMax - 140, y + 22, 140, 38), b, Loc.T("Join"), Btn.Primary))
+            {
+                _menuError = ""; s_menuNotice = "";
+                BeginJoin(_joinAddress);
+            }
+            y += 78;
+            var help = Style(b, 12, UiMuted, TextAnchor.UpperLeft); help.wordWrap = true;
+            GUI.Label(new Rect(c.x, y, c.width, 90),
+                Loc.T("The host's world is the one that is played and saved — like Raft.") + "\n\n" +
+                Loc.F("Without Steam: on the same Wi-Fi use the host's local address; over the internet the host forwards TCP port {0}.", _port), help);
+        }
+
+        private void DrawConnecting(GUIStyle b)
+        {
+            Panel(new Rect(0, 0, Screen.width, Screen.height), 0.7f);
+            var card = new Rect((Screen.width - 460) * 0.5f, Screen.height * 0.35f, 460, 210);
+            var c = Card(card, b, _net is SteamTransport ? Loc.T("Joining through Steam…") : Loc.T("Connecting…"), "LINK");
+            float t = Time.unscaledTime;
+            for (int i = 0; i < 5; i++)
+            {
+                float a = 0.25f + 0.75f * Mathf.Clamp01(Mathf.Sin(t * 4 - i * 0.6f));
+                Fill(new Rect(c.x + i * 22, c.y + 8, 14, 14), new Color(UiAmber.r, UiAmber.g, UiAmber.b, a), 7);
+            }
+            GUI.Label(new Rect(c.x + 120, c.y + 2, c.width - 120, 26),
+                Loc.T(_net?.State == NetSession.ClientState.Connected ? "Connected — waiting for the world" : "Reaching the host"), Style(b, 13, UiMuted, TextAnchor.MiddleLeft));
+            if (UiButton(new Rect(c.x, c.yMax - 46, c.width, 44), b, Loc.T("Cancel")))
+            {
+                _net?.Dispose(); _net = null; _menu = Menu.Main;
+            }
+        }
+
+        private void DrawPause(GUIStyle b)
+        {
+            Panel(new Rect(0, 0, Screen.width, Screen.height), 0.35f);
+            SideShade(0.85f, Mathf.Min(640, Screen.width * 0.5f));
+            float lx = 64, ly = Mathf.Max(40, Screen.height * 0.08f);
+            DrawLogo(b, lx, ly, 0.7f);
+            bool shared = _net != null && _players.Count > 1;
+            float y = ly + 130;
+            Fill(new Rect(lx, y, 6, 30), UiAmber, 2);
+            GUI.Label(new Rect(lx + 16, y - 2, 400, 34), Loc.T("PAUSED"), Style(b, 26, UiCream, TextAnchor.MiddleLeft, true));
+            GUI.Label(new Rect(lx + 16, y + 30, 500, 20), Loc.T(shared ? "Others are still playing — the world keeps running." : "The world is paused."), Style(b, 13, UiMuted, TextAnchor.MiddleLeft));
+            y += 70;
+            float bw = 340, bh = 50;
+            if (UiButton(new Rect(lx, y, bw, bh), b, Loc.T("Resume"), Btn.Primary)) _menu = Menu.None;
+            y += bh + 10;
+            if (_net is SteamTransport steamHost && steamHost.IsHost)
+            {
+                if (UiButton(new Rect(lx, y, bw, bh), b, Loc.T("Invite Steam friends"))) steamHost.OpenInviteDialog();
+                y += bh + 10;
+            }
+            GUI.enabled = !IsClient;
+            if (UiButton(new Rect(lx, y, bw, bh), b, IsClient ? Loc.T("Save (host only)") : Loc.F("Save '{0}'", _worldName))) SaveGame(auto: false);
+            GUI.enabled = true;
+            y += bh + 10;
+            if (UiButton(new Rect(lx, y, bw, bh), b, Loc.T("Settings"))) OpenSettings(Menu.Pause);
+            y += bh + 10;
+            if (UiButton(new Rect(lx, y, bw, bh), b, Loc.T(IsClient ? "Leave the raft" : "Quit to main menu"), Btn.Danger))
+            {
+                if (!IsClient && !_gameOver && !_won) SaveGame(auto: true);
+                LeaveToMenu(IsClient ? "" : Loc.F("Saved '{0}'", _worldName));
+            }
+
+            float cw = Mathf.Min(480, Screen.width - 500);
+            DrawPartyInfo(new Rect(Screen.width - cw - 70, Mathf.Max(90, Screen.height * 0.18f), cw, Mathf.Min(440, Screen.height - 200)), b);
+        }
+
+        private void DrawPartyInfo(Rect r, GUIStyle b)
+        {
+            var c = Card(r, b, Loc.T("Crew"), $"{_players.Count}/{NetSession.MaxPlayers}");
+            float y = c.y;
+            int i = 0;
             foreach (var kv in _players)
             {
-                string role = Loc.T(kv.Key == 0 ? "host" : "crew") + (kv.Key == _helmId ? ", " + Loc.T("pilot") : "") + (kv.Key == _localId ? "  " + Loc.T("(you)") : "");
-                GUI.Label(new Rect(r.x + 20, y, r.width, 20), $"{kv.Value}   — {role}", label);
-                y += 20;
+                var row = new Rect(c.x, y, c.width, 48);
+                Fill(row, UiCard2, 8);
+                Fill(new Rect(row.x + 10, row.y + 10, 28, 28), CrewColors[i++ % CrewColors.Length], 14);
+                GUI.Label(new Rect(row.x + 10, row.y + 10, 28, 28), kv.Value.Length > 0 ? kv.Value.Substring(0, 1).ToUpper() : "?", Style(b, 14, new Color(0.1f, 0.08f, 0.03f), TextAnchor.MiddleCenter, true));
+                GUI.Label(new Rect(row.x + 50, row.y, 220, row.height), kv.Value + (kv.Key == _localId ? "  " + Loc.T("(you)") : ""), Style(b, 15, UiCream, TextAnchor.MiddleLeft, true));
+                float bx = row.xMax - 10;
+                void Badge(string text, Color col)
+                {
+                    var s = Style(b, 11, new Color(0.1f, 0.08f, 0.03f), TextAnchor.MiddleCenter, true);
+                    float w = s.CalcSize(new GUIContent(text)).x + 14;
+                    bx -= w;
+                    Fill(new Rect(bx, row.y + 14, w, 20), col, 10);
+                    GUI.Label(new Rect(bx, row.y + 14, w, 20), text, s);
+                    bx -= 6;
+                }
+                if (kv.Key == _helmId) Badge(Loc.T("pilot"), UiTeal);
+                if (kv.Key == 0) Badge(Loc.T("host"), UiAmber);
+                y += 54;
             }
-            y += 6;
-            var wrap = new GUIStyle(label) { wordWrap = true };
+            for (int k = _players.Count; k < NetSession.MaxPlayers && y + 48 < c.yMax - 50; k++)
+            {
+                var row = new Rect(c.x, y, c.width, 40);
+                Outline(row, new Color(1, 1, 1, 0.08f), 1.5f, 8);
+                GUI.Label(row, Loc.T("empty bunk"), Style(b, 12, new Color(1, 1, 1, 0.3f)));
+                y += 46;
+            }
+            var info = Style(b, 12, UiMuted, TextAnchor.MiddleLeft); info.wordWrap = true;
+            var foot = new Rect(c.x, c.yMax - 44, c.width, 44);
             if (_net is NetSession tcp && tcp.IsHost)
             {
                 var addrs = NetSession.LocalAddresses();
-                GUI.Label(new Rect(r.x + 12, y, r.width - 20, 44),
-                    Loc.F("Friends join with: {0}", $"{(addrs.Count > 0 ? string.Join("  /  ", addrs) : "IP")}  (port {tcp.Port})"), wrap);
+                GUI.Label(foot, Loc.F("Friends join with: {0}", $"{(addrs.Count > 0 ? string.Join("  /  ", addrs) : "IP")}  (port {tcp.Port})"), info);
             }
-            else if (_net is SteamTransport st && st.IsHost)
-                GUI.Label(new Rect(r.x + 12, y, r.width - 20, 44), st.ConnectInfo, wrap);
-            else if (_net == null)
-                GUI.Label(new Rect(r.x + 12, y, r.width - 20, 22), Loc.T("Solo world (not open to friends)."), label);
+            else if (_net is SteamTransport st && st.IsHost) GUI.Label(foot, st.ConnectInfo, info);
+            else if (_net == null) GUI.Label(foot, Loc.T("Solo world (not open to friends)."), info);
         }
 
         /// <summary>승무원 이름표</summary>

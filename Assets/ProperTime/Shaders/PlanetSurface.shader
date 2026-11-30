@@ -282,6 +282,24 @@ Shader "ProperTime/PlanetSurface"
                             NdotL = dot(N, L);
                             albedo *= lerp(1.0, 0.7 + 0.6 * h0 / 1.18, near);
                         }
+                        else
+                        {
+                            // 물결: 두 방향으로 흐르는 잔물결의 기울기로 법선을 흔든다
+                            float t = _Time.y;
+                            float3 q1 = p * 0.35 + float3(t * 0.6, 0, t * 0.4);
+                            float3 q2 = p * 1.1 - float3(t * 0.9, 0, -t * 0.7);
+                            const float ew = 0.3;
+                            float w0 = vnoiseP(q1, 4096.0) + 0.5 * vnoiseP(q2, 4096.0);
+                            float3 wg = float3(vnoiseP(q1 + float3(ew, 0, 0), 4096.0) + 0.5 * vnoiseP(q2 + float3(ew, 0, 0), 4096.0) - w0, 0,
+                                               vnoiseP(q1 + float3(0, 0, ew), 4096.0) + 0.5 * vnoiseP(q2 + float3(0, 0, ew), 4096.0) - w0) / ew;
+                            float3 wgWS = TransformObjectToWorldDir(wg, false);
+                            N = normalize(N - (wgWS - dot(wgWS, N) * N) * 0.35 * near);
+                            NdotL = dot(N, L);
+                            // 비스듬히 볼수록 하늘을 비춘다 (프레넬)
+                            float fres = pow(1.0 - saturate(dot(N, V)), 4.0);
+                            albedo = lerp(albedo, float3(0.32, 0.5, 0.72) * saturate(dot(N, L) + 0.3), fres * 0.6 * near);
+                            spec = lerp(spec, 1.2, near);
+                        }
                     }
                 }
 

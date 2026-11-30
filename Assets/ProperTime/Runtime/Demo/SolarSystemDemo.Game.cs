@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ProperTime.Core;
+using ProperTime.Audio;
 using ProperTime.Game;
 using ProperTime.Physics;
 using ProperTime.Ship;
@@ -121,7 +122,17 @@ namespace ProperTime.Demo
                 }
             }
 
-            if (_landedOn != null) SiteComposition(_landedOn, out env.MiningWaterRate, out env.MiningMetalRate, out _siteInfo);
+            if (_landedOn != null)
+            {
+                SiteComposition(_landedOn, out env.MiningWaterRate, out env.MiningMetalRate, out _siteInfo);
+                env.MiningExtra = SiteMinerals(_landedOn);
+                if (env.MiningExtra.Length > 0)
+                {
+                    var names = new List<string>();
+                    foreach (var (res, _) in env.MiningExtra) names.Add(Loc.T(ItemInfo.Of(res).Name));
+                    _siteInfo += " · " + string.Join(", ", names);
+                }
+            }
             else _siteInfo = "";
             return env;
         }
@@ -147,15 +158,39 @@ namespace ProperTime.Demo
             if (body.Terrain != null && body.Terrain.HasOcean && height <= 1)
             {
                 waterRate = 400.0 / 3600;
-                info = "Ocean: pumping & filtering water";
+                info = Loc.T("Ocean: pumping & filtering water");
                 return;
             }
             double iceFraction = polarShadow ? 0.05 : localT < 120 ? 0.3 : localT < 160 ? 0.08 : localT < 200 ? 0.01 : 0;
             // 레골리스 처리량 2 t/h 가정
             waterRate = 2000.0 * iceFraction / 3600;
             metalRate = 50.0 / 3600;
-            info = $"Surface ~{localT:N0} K, lat {Math.Abs(lat) * Constants.Rad2Deg:N1}°: " +
-                   (iceFraction > 0 ? $"water ice {iceFraction * 100:N0}% in regolith" : "dry regolith (no ice)") + ", metals";
+            info = Loc.F("Surface ~{0} K, lat {1}°: ", localT.ToString("N0"), (Math.Abs(lat) * Constants.Rad2Deg).ToString("N1")) +
+                   (iceFraction > 0 ? Loc.F("water ice {0}% in regolith", (iceFraction * 100).ToString("N0")) : Loc.T("dry regolith (no ice)")) + Loc.T(", metals");
+        }
+
+        /// <summary>
+        /// 그 천체에서만 드릴로 얻는 광물 [kg/s] (실제 조성 기반):
+        ///   달 — 레골리스 실리콘(약 20%), 일메나이트의 티타늄 (마리아 지역)
+        ///   화성 — 실리콘, 구리 (현무암·황화물 광상)
+        ///   수성 — 티타늄·금속 풍부한 지각
+        ///   지구 — 모래(실리콘), 구리
+        ///   다른 암석 행성 — 실리콘, 약간의 티타늄
+        /// </summary>
+        public static (Resource res, double rate)[] SiteMinerals(CelestialBody body)
+        {
+            const double H = 1.0 / 3600;
+            switch (body.Name)
+            {
+                case "Moon": return new[] { (Resource.Silicon, 30 * H), (Resource.Titanium, 12 * H) };
+                case "Mars": return new[] { (Resource.Silicon, 25 * H), (Resource.Copper, 6 * H) };
+                case "Mercury": return new[] { (Resource.Titanium, 18 * H), (Resource.Copper, 4 * H) };
+                case "Earth": return new[] { (Resource.Silicon, 40 * H), (Resource.Copper, 3 * H) };
+                case "Phobos": case "Deimos": return new[] { (Resource.Silicon, 10 * H), (Resource.Titanium, 4 * H) };
+            }
+            if (body.Metadata is PlanetData p && (p.Type == PlanetType.Rocky || p.Type == PlanetType.SuperEarth))
+                return new[] { (Resource.Silicon, 20 * H), (Resource.Titanium, 5 * H), (Resource.Copper, 2 * H) };
+            return Array.Empty<(Resource, double)>();
         }
 
         private void SiteComposition(CelestialBody body, out double w, out double m, out string info) =>
@@ -174,11 +209,16 @@ namespace ProperTime.Demo
             var reference = _system.FindDominantBody(_shipPos, _time);
             bool inOrbit = _landedOn == null && _autopilot == null && _cruise == null && !reference.IsStar;
             string got = _debris.Step(dt, _time, _shipPos, _shipVel, reference, _system.Bodies, inOrbit, _res,
-                                      _currentStar.IsSun && reference.Name == "Earth");
+                                      _currentStar.IsSun && reference.Name == "Earth", _looted);
             if (got != null)
             {
                 DistributeHook();
                 _debrisHooked++;
+                if (_debris.LastHookedStation != null)
+                {
+                    _looted.Add(_debris.LastHookedStation);
+                    ShowMessage("Derelict station at {0} salvaged — a data core for research!", _debris.LastHookedStation);
+                }
             }
             CheckVictory();
             UpdateObjectives(reference);
@@ -201,21 +241,25 @@ namespace ProperTime.Demo
             bool moonPole = _landedOn != null && _landedOn.Name == "Moon" &&
                             Math.Abs(LatitudeOn(_landedOn)) > 75;
             _objectivesProgress[0] |= _debrisHooked >= 3;
-            _objectivesProgress[1] |= _res.Count(ModuleType.Recycler) > 0 && _res.Count(ModuleType.Electrolyzer) > 0;
-            _objectivesProgress[2] |= moonPole;
-            _objectivesProgress[3] |= _res.Amount[Resource.Water] >= 1000;
-            _objectivesProgress[4] |= _res.Amount[Resource.Antimatter] >= 5000;
-            _objectivesProgress[5] |= !_currentStar.IsSun;
-            _objectives.Add((Loc.F("Hook 3 pieces of orbital debris (F) — {0}/3", Math.Min(_debrisHooked, 3)), _objectivesProgress[0]));
-            _objectives.Add(("Build a Water recycler and an Electrolyzer (hammer, slot 1)", _objectivesProgress[1]));
-            _objectives.Add(("Fly to the Moon ([ ] + G) and land near a pole (lat > 75°)", _objectivesProgress[2]));
-            _objectives.Add(("Mine ice (H) until you hold 1,000 kg of water", _objectivesProgress[3]));
-            _objectives.Add(("Build an Antimatter trap; harvest 5 t near Jupiter or Saturn", _objectivesProgress[4]));
-            _objectives.Add(("Open the galaxy map (M) and travel to another star", _objectivesProgress[5]));
+            _objectivesProgress[1] |= _res.CountBuilt(ModuleType.CraftingBench) > 0 && _res.CountBuilt(ModuleType.ResearchTable) > 0;
+            _objectivesProgress[2] |= _unlocked.Count > 0;
+            _objectivesProgress[3] |= _res.CountBuilt(ModuleType.Recycler) > 0 && _res.CountBuilt(ModuleType.Electrolyzer) > 0;
+            _objectivesProgress[4] |= moonPole;
+            _objectivesProgress[5] |= _looted.Count > 0;
+            _objectivesProgress[6] |= _res.Amount[Resource.Antimatter] >= 5000;
+            _objectivesProgress[7] |= !_currentStar.IsSun;
+            _objectives.Add((Loc.F("Hook 3 pieces of debris (hold F, release to throw) — {0}/3", Math.Min(_debrisHooked, 3)), _objectivesProgress[0]));
+            _objectives.Add(("Build a Crafting bench and a Research table (hammer)", _objectivesProgress[1]));
+            _objectives.Add(("Research something at the research table (Tab)", _objectivesProgress[2]));
+            _objectives.Add(("Build a Water recycler and an Electrolyzer", _objectivesProgress[3]));
+            _objectives.Add(("Fly to the Moon ([ ] + G), land near a pole and drill (H) for silicon and titanium", _objectivesProgress[4]));
+            _objectives.Add(("Salvage a derelict station (Moon, Mars, Venus, Jupiter or Saturn orbit)", _objectivesProgress[5]));
+            _objectives.Add(("Build an Antimatter trap; harvest 5 t near Jupiter or Saturn", _objectivesProgress[6]));
+            _objectives.Add(("Open the galaxy map (M) and travel to another star", _objectivesProgress[7]));
             _objectives.Add(("Land on a habitable-zone world with nitrogen air", _won));
         }
 
-        private readonly bool[] _objectivesProgress = new bool[7];
+        private readonly bool[] _objectivesProgress = new bool[9];
 
         private double LatitudeOn(CelestialBody b)
         {
@@ -229,7 +273,7 @@ namespace ProperTime.Demo
         {
             // 선원 일: 누구나 (호스트에게 명령으로 보낸다)
             if (kb.hKey.wasPressedThisFrame) Issue(new Command { Type = Cmd.ToggleDrill });
-            if (kb.fKey.wasPressedThisFrame) Issue(new Command { Type = Cmd.Hook });
+            if (!_storageOpen) HookInput(kb);
             if (_landedOn == null && !IsClient) _drilling = false;
         }
 
@@ -331,7 +375,7 @@ namespace ProperTime.Demo
             Bar(Loc.T("Water"), _res.Amount[Resource.Water], _res.Capacity(Resource.Water), $"{_res.Amount[Resource.Water]:N0} kg · {Days(Resource.Water)}", new Color(0.3f, 0.6f, 1f));
             Bar(Loc.T("Food"), _res.Amount[Resource.Food], _res.Capacity(Resource.Food), $"{_res.Amount[Resource.Food]:N1} kg · {Days(Resource.Food)}", new Color(0.9f, 0.7f, 0.3f));
             Bar(Loc.T("Battery"), _res.BatteryEnergy, _res.BatteryCapacity,
-                $"{_res.PowerGeneration / 1000:N1} kW in / {_res.PowerDemand / 1000:N1} kW load", new Color(1f, 0.9f, 0.3f));
+                Loc.F("{0} kW in / {1} kW load", (_res.PowerGeneration / 1000).ToString("N1"), (_res.PowerDemand / 1000).ToString("N1")), new Color(1f, 0.9f, 0.3f));
             Bar(Loc.T("Hydrogen"), _res.Amount[Resource.Hydrogen], _res.Capacity(Resource.Hydrogen),
                 $"{_res.Amount[Resource.Hydrogen] / 1000:N2} t · Δv {_res.MainEngineDeltaV / 1000:N2} km/s", new Color(0.9f, 0.9f, 0.95f));
             Bar(Loc.T("Antimatter"), _res.Amount[Resource.Antimatter], _res.Capacity(Resource.Antimatter),

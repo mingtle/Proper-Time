@@ -25,16 +25,13 @@ namespace ProperTime.Player
     /// </summary>
     public sealed class PlayerState
     {
-        public const int SlotCount = 8;
+        public const int HotbarCount = 8;   // 화면 아래 단축 칸 (1–8)
+        public const int SlotCount = 20;    // 단축 칸 + 가방 12칸
         public const double SuitO2Capacity = 0.84 / 24 * 8;   // 8시간분 [kg]
         public const double RespawnSeconds = 10;
         public const double FoodPerKg = 1.0, WaterPerKg = 1.0 / 2.5; // 1 kg 먹으면 포만감 +100%, 물 1 kg = +40%
 
-        public static double StackLimit(Resource r) => r switch
-        {
-            Resource.Metal => 200, Resource.Water => 10, Resource.Food => 4, Resource.Oxygen => 2,
-            Resource.Hydrogen => 20, _ => 1,
-        };
+        public static double StackLimit(Resource r) => ItemInfo.Of(r).Stack;
 
         public string Name = "";
         public double Health = 1, Food = 1, Water = 1, SuitO2 = SuitO2Capacity;
@@ -88,6 +85,22 @@ namespace ProperTime.Player
             return kg - left;
         }
 
+        /// <summary>두 칸 바꾸기 (0번 망치 칸은 고정)</summary>
+        public void Swap(int a, int b)
+        {
+            if (a <= 0 || b <= 0 || a >= SlotCount || b >= SlotCount || a == b) return;
+            if (Slots[a].Used && Slots[b].Used && Slots[a].Item == Slots[b].Item)
+            {
+                double move = Math.Min(Slots[a].Kg, StackLimit(Slots[a].Item) - Slots[b].Kg); // 같은 물건이면 합친다
+                Slots[b].Kg += move; Slots[a].Kg -= move;
+                if (Slots[a].Kg <= 1e-9) Slots[a] = default;
+                return;
+            }
+            (Slots[a], Slots[b]) = (Slots[b], Slots[a]);
+        }
+
+        public bool Has(Resource r) => Count(r) > 1e-9;
+
         public void Clear() { for (int i = 1; i < SlotCount; i++) Slots[i] = default; }
 
         /// <summary>
@@ -125,6 +138,11 @@ namespace ProperTime.Player
             public bool CabinAirOut;        // 거주 모듈 산소가 바닥남
             public bool BreathableOutside;  // 숨 쉴 수 있는 대기 (지구형 행성 표면)
             public bool Cryosleep;          // 동면: 소모·피해 2%
+            /// <summary>
+            /// 생존 속도 배율 (설정). 1 = 실제 인체 수치. 24 = 몸의 하루가 1시간 (우주복 8시간 → 20분).
+            /// 질식(약 4분)은 배율과 상관없이 실제 그대로다.
+            /// </summary>
+            public double Pace;
         }
 
         /// <summary>시간 dt [s] 진행. 체력이 0이 되면 쓰러진다 (true 반환)</summary>
@@ -138,7 +156,8 @@ namespace ProperTime.Player
             }
             LastWarning = "";
             double slow = c.Cryosleep ? ShipSystems.CryosleepFactor : 1;
-            double days = dt / ShipSystems.Day * slow;
+            double pace = c.Pace > 0 ? c.Pace : 1;
+            double days = dt / ShipSystems.Day * slow * pace;
             Food = Math.Max(0, Food - days);
             Water = Math.Max(0, Water - days);
 
@@ -153,8 +172,8 @@ namespace ProperTime.Player
 
             double dmg = 0;
             if (suffocating) { dmg += 1.0 / 240; LastWarning = c.InsidePressurized ? "NO OXYGEN — suffocating!" : "Suit oxygen empty — suffocating!"; }
-            if (Water <= 0) { dmg += 1.0 / (3 * ShipSystems.Day); if (LastWarning.Length == 0) LastWarning = "Out of water — dehydrating!"; }
-            if (Food <= 0) { dmg += 1.0 / (21 * ShipSystems.Day); if (LastWarning.Length == 0) LastWarning = "Out of food — starving!"; }
+            if (Water <= 0) { dmg += pace / (3 * ShipSystems.Day); if (LastWarning.Length == 0) LastWarning = "Out of water — dehydrating!"; }
+            if (Food <= 0) { dmg += pace / (21 * ShipSystems.Day); if (LastWarning.Length == 0) LastWarning = "Out of food — starving!"; }
             if (!c.InsidePressurized && !c.BreathableOutside && !c.Cryosleep && SuitO2 < SuitO2Capacity * 0.15 && LastWarning.Length == 0)
                 LastWarning = "Suit oxygen low — refill at the habitat door or the cockpit";
 
@@ -195,8 +214,25 @@ namespace ProperTime.Player
         public void Write(BinaryWriter w)
         {
             w.Write(Name ?? ""); w.Write(Health); w.Write(Food); w.Write(Water); w.Write(SuitO2); w.Write(DownTimer);
-            for (int i = 0; i < SlotCount; i++) { w.Write(Slots[i].Used); w.Write((int)Slots[i].Item); w.Write(Slots[i].Kg); }
+            for (int i = 0; i < HotbarCount; i++) { w.Write(Slots[i].Used); w.Write((int)Slots[i].Item); w.Write(Slots[i].Kg); }
             w.Write(LastWarning ?? "");
+        }
+
+        /// <summary>가방 칸 (9번 이후). 예전 저장 형식과 맞추려고 따로 쓴다</summary>
+        public void WriteExtra(BinaryWriter w)
+        {
+            w.Write(SlotCount - HotbarCount);
+            for (int i = HotbarCount; i < SlotCount; i++) { w.Write(Slots[i].Used); w.Write((int)Slots[i].Item); w.Write(Slots[i].Kg); }
+        }
+
+        public void ReadExtra(BinaryReader r)
+        {
+            int n = r.ReadInt32();
+            for (int k = 0; k < n; k++)
+            {
+                var slot = new Slot { Used = r.ReadBoolean(), Item = (Resource)r.ReadInt32(), Kg = r.ReadDouble() };
+                if (HotbarCount + k < SlotCount) Slots[HotbarCount + k] = slot;
+            }
         }
 
         public static PlayerState Read(BinaryReader r)
@@ -206,7 +242,7 @@ namespace ProperTime.Player
                 Name = r.ReadString(), Health = r.ReadDouble(), Food = r.ReadDouble(), Water = r.ReadDouble(),
                 SuitO2 = r.ReadDouble(), DownTimer = r.ReadDouble(),
             };
-            for (int i = 0; i < SlotCount; i++) p.Slots[i] = new Slot { Used = r.ReadBoolean(), Item = (Resource)r.ReadInt32(), Kg = r.ReadDouble() };
+            for (int i = 0; i < HotbarCount; i++) p.Slots[i] = new Slot { Used = r.ReadBoolean(), Item = (Resource)r.ReadInt32(), Kg = r.ReadDouble() };
             p.LastWarning = r.ReadString();
             return p;
         }
@@ -214,10 +250,12 @@ namespace ProperTime.Player
         public PlayerState Clone()
         {
             using var ms = new MemoryStream();
-            using (var w = new BinaryWriter(ms, System.Text.Encoding.UTF8, true)) Write(w);
+            using (var w = new BinaryWriter(ms, System.Text.Encoding.UTF8, true)) { Write(w); WriteExtra(w); }
             ms.Position = 0;
             using var r = new BinaryReader(ms);
-            return Read(r);
+            var p = Read(r);
+            p.ReadExtra(r);
+            return p;
         }
     }
 }

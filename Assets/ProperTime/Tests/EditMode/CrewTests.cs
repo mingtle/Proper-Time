@@ -17,8 +17,8 @@ namespace ProperTime.Tests
             Assert.AreEqual(300, p.Add(Resource.Metal, 300), 1e-9, "200 kg씩 두 칸");
             Assert.AreEqual(300, p.Count(Resource.Metal), 1e-9);
             Assert.AreEqual(3, p.Add(Resource.Water, 3), 1e-9);
-            // 남은 칸: 7 - 2(금속) - 1(물) = 4칸 → 식량 4 kg × 4 = 16 kg까지만
-            Assert.AreEqual(16, p.Add(Resource.Food, 50), 1e-9, "가방이 차면 일부만 들어간다");
+            // 남은 칸: 19 - 2(금속) - 1(물) = 16칸 → 식량 4 kg × 16 = 64 kg까지만
+            Assert.AreEqual(64, p.Add(Resource.Food, 100), 1e-9, "가방이 차면 일부만 들어간다");
             Assert.AreEqual(250, p.Remove(Resource.Metal, 250), 1e-9);
             Assert.AreEqual(50, p.Count(Resource.Metal), 1e-9);
             Assert.IsFalse(p.Slots[0].Used, "0번 칸은 망치");
@@ -81,11 +81,13 @@ namespace ProperTime.Tests
             Assert.IsTrue(s.PlaceAt(ModuleType.Solar, new int2(3, 0)));
             Assert.IsFalse(s.CanPlace(ModuleType.Battery, new int2(3, 0), out _), "이미 모듈");
 
-            Assert.AreEqual(60, s.Demolish(new int2(3, 0), out _), 1e-9, "모듈 철거: 금속 절반 환급");
-            Assert.AreEqual(-1, s.Demolish(new int2(2, 0), out _), "가운데 판을 빼면 (3,0)이 떨어진다 → 거부");
-            Assert.AreEqual(75, s.Demolish(new int2(3, 0), out _), 1e-9);
-            Assert.AreEqual(75, s.Demolish(new int2(2, 0), out _), 1e-9);
-            Assert.AreEqual(-1, s.Demolish(new int2(0, 0), out _), "기본 갑판은 뜯을 수 없다");
+            var solar = s.Demolish(new int2(3, 0), out _);
+            Assert.IsNotNull(solar, "모듈 철거");
+            Assert.AreEqual(2, System.Array.Find(solar, x => x.res == Resource.SolarCell).amount, 1e-9, "비용의 절반 환급 (태양전지 4 → 2)");
+            Assert.IsNull(s.Demolish(new int2(2, 0), out _), "가운데 판을 빼면 (3,0)이 떨어진다 → 거부");
+            Assert.AreEqual(2, s.Demolish(new int2(3, 0), out _)[0].amount, 1e-9, "갑판 판: 금속 판 4 → 2");
+            Assert.IsNotNull(s.Demolish(new int2(2, 0), out _));
+            Assert.IsNull(s.Demolish(new int2(0, 0), out _), "기본 갑판은 뜯을 수 없다");
         }
 
         [Test]
@@ -103,7 +105,7 @@ namespace ProperTime.Tests
 
             // 형식 1 (승무원 목록 없음)도 읽힌다: 마지막 Crew.Count(int)를 잘라낸 데이터
             var bytes = new WorldState { WorldName = "Old" }.ToBytes();
-            var trimmed = new byte[bytes.Length - 4];
+            var trimmed = new byte[bytes.Length - 20]; // Crew.Count, Broken.Count, 형식 3 블록(int 3개)
             System.Array.Copy(bytes, trimmed, trimmed.Length);
             Assert.AreEqual(0, WorldState.FromBytes(trimmed).Crew.Count);
         }

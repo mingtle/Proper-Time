@@ -30,6 +30,7 @@ namespace ProperTime.Editor
             demo.mapPointMaterial = EnsureMaterial("MapPoint", "ProperTime/MapPoint", null);
             demo.plumeMaterial = EnsureMaterial("Plume", "ProperTime/Additive", null);
             demo.ghostMaterial = EnsureMaterial("Ghost", "ProperTime/Ghost", null);
+            demo.cloudMaterial = EnsureMaterial("Clouds", "ProperTime/Clouds", null);
             EditorSceneManager.SaveScene(scene, DemoScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(DemoScenePath, true) };
             AssetDatabase.SaveAssets();

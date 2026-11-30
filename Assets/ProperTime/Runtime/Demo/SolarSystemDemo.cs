@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using ProperTime.Audio;
 using ProperTime.Core;
 using ProperTime.Game;
 using ProperTime.Net;
@@ -46,6 +47,7 @@ namespace ProperTime.Demo
         public Material starfieldMaterial;  // ProperTime/Starfield
         public Material mapPointMaterial;   // ProperTime/MapPoint
         public Material plumeMaterial;      // ProperTime/Additive
+        public Material cloudMaterial;      // ProperTime/Clouds
 
         [Header("Sky")]
         public ulong galaxySeed = 20261130;
@@ -71,6 +73,7 @@ namespace ProperTime.Demo
         private readonly Dictionary<CelestialBody, PlanetTerrainRenderer> _terrains = new Dictionary<CelestialBody, PlanetTerrainRenderer>();
         private readonly List<(CelestialBody body, Transform t, double radius)> _atmospheres = new List<(CelestialBody, Transform, double)>();
         private Mesh _sphereMesh;
+        private readonly List<(CelestialBody body, Transform t, double radius)> _cloudShells = new List<(CelestialBody, Transform, double)>();
         private bool _systemHidden;
 
         // ---- 하늘 ----
@@ -112,7 +115,7 @@ namespace ProperTime.Demo
         private Camera _cam;
         private Light _sunLight;
         private GalaxyMap _map;
-        private float _yaw = 0f, _pitch = 12f, _camDistance = 60f;
+        private float _yaw = 30f, _pitch = 18f, _camDistance = 26f;
         private float _fps = 60f;
         private string _message = "";
         private float _messageTime;
@@ -204,6 +207,7 @@ namespace ProperTime.Demo
             }
             if (_startThrottle >= 0) _throttle = (float)_startThrottle;
             ApplySettings();
+            CreateAudio();
             StartSession();
             if (_startMap)
             {
@@ -232,7 +236,8 @@ namespace ProperTime.Demo
             foreach (var t in _terrains.Values) t.Dispose();
             foreach (var v in _visuals.Values) Destroy(v.gameObject);
             foreach (var a in _atmospheres) Destroy(a.t.gameObject);
-            _terrains.Clear(); _visuals.Clear(); _atmospheres.Clear();
+            foreach (var c in _cloudShells) Destroy(c.t.gameObject);
+            _terrains.Clear(); _visuals.Clear(); _atmospheres.Clear(); _cloudShells.Clear();
             _landedOn = null;
             _autopilot = null;
 
@@ -254,8 +259,23 @@ namespace ProperTime.Demo
                 else
                 {
                     var look = PlanetAppearance.ForBody(body);
+                    // 구름은 지표에 칠하지 않고 높이가 있는 별도 층으로 그린다
+                    float coverage = look.CloudCoverage;
+                    look.CloudCoverage = 0;
                     mat = new Material(planetMaterial);
                     look.ApplyTo(mat);
+                    if (coverage > 0.01f)
+                    {
+                        if (cloudMaterial == null) cloudMaterial = new Material(Shader.Find("ProperTime/Clouds"));
+                        var cm = new Material(cloudMaterial);
+                        cm.SetFloat("_Coverage", Mathf.Min(coverage, 0.97f));
+                        cm.SetFloat("_Seed", look.Seed);
+                        cm.SetColor("_Color", look.CloudColor);
+                        // 구름 높이: 대기 스케일 높이 정도 (지구 약 8 km, 금성은 두꺼운 구름층이 약 50 km)
+                        double alt = body.Name == "Venus" ? 50e3 : Math.Max(body.AtmosphereScaleHeight * 1.1, 4e3);
+                        var shell = CreateSphereObject(body.Name + " Clouds", _sphereMesh, cm);
+                        _cloudShells.Add((body, shell, body.Radius + alt));
+                    }
                     if (look.Atmosphere != null)
                     {
                         var atmMat = new Material(atmosphereMaterial);
@@ -285,6 +305,7 @@ namespace ProperTime.Demo
             _systemHidden = hidden;
             foreach (var v in _visuals.Values) v.gameObject.SetActive(!hidden);
             foreach (var a in _atmospheres) a.t.gameObject.SetActive(!hidden);
+            foreach (var c in _cloudShells) c.t.gameObject.SetActive(!hidden);
         }
 
         private void PlaceShipAtStart()
@@ -633,7 +654,7 @@ namespace ProperTime.Demo
         private void Update()
         {
             NetReceive();
-            if (MenuBlocksWorld) return; // 메인 메뉴·접속 중: 세계 정지
+            if (MenuBlocksWorld) { UpdateAudio(); return; } // 메인 메뉴·접속 중: 세계 정지
 
             var kb = Keyboard.current;
             if (kb != null && kb.escapeKey.wasPressedThisFrame)
@@ -650,8 +671,10 @@ namespace ProperTime.Demo
             if (_map.IsOpen) _map.Update();
             else if (_menu == Menu.None && !_gameOver && !_won && !Me.Down)
             {
+                HudKeys(kb);
                 HandleGameInput(kb);   // 선원 일 (갈고리·드릴): 걷는 중이든 조종 중이든
                 if (!_seated) HotbarInput(kb, Mouse.current);
+                PingInput(Mouse.current);
                 if (_seated)
                 {
                     if (kb != null && kb.vKey.wasPressedThisFrame) StandUp();
@@ -702,7 +725,7 @@ namespace ProperTime.Demo
                 _properTime += _time - before;
             }
             // 자원·잔해·목표는 호스트만 계산 (참가자는 스냅샷으로 받는다)
-            if (!IsClient) GameStep(dt);
+            if (!IsClient) { GameStep(dt); HazardStep(frozen ? 0 : Time.unscaledDeltaTime, dt); DroneStep(frozen ? 0 : Time.unscaledDeltaTime); CoopStep(); }
             else
             {
                 // 참가자: 화면 표시용 환경(햇빛·착륙지 정보)과 목표 목록만 직접 계산
@@ -711,6 +734,8 @@ namespace ProperTime.Demo
                 UpdateObjectives(_system.FindDominantBody(_shipPos, _time));
             }
             NetSendAndAutosave();
+            TutorialUpdate();
+            UpdateAudio();
             UpdateSky();
         }
 
@@ -770,6 +795,11 @@ namespace ProperTime.Demo
                     WorldSpace.Place(kv.Value, kv.Key.GetPosition(_time), kv.Key.Radius);
                     kv.Value.rotation = BodyRotation(kv.Key);
                 }
+                foreach (var (body, t, radius) in _cloudShells)
+                {
+                    WorldSpace.Place(t, body.GetPosition(_time), body.Radius, radius);
+                    t.rotation = BodyRotation(body);
+                }
                 foreach (var (body, t, radius) in _atmospheres)
                 {
                     double3 bp = body.GetPosition(_time);
@@ -788,7 +818,9 @@ namespace ProperTime.Demo
             UpdateCursor();
             DrawGhost();
             _debris.Render(focus, Time.deltaTime);
-            _model.SetHookLine(_debris.Hooked != null ? WorldSpace.ToUnity(_debris.Hooked.Pos - focus) : (Vector3?)null);
+            RenderHook(focus);
+            RenderLifelines();
+            RenderDrone();
 
             // 카메라: 기준 천체 반대쪽이 "위"인 국소 수평 좌표계에서 우주선 주위를 돈다
             var reference = _system.FindDominantBody(_shipPos, _time);
@@ -1041,6 +1073,7 @@ namespace ProperTime.Demo
                         bool crashed = _touchdownSpeed > 12 || _touchdownTilt > 30;
                         ShowMessage(crashed ? $"CRASH on {b.Name}: {_touchdownSpeed:N1} m/s, tilt {_touchdownTilt:N0}°"
                                             : $"Touchdown on {b.Name}: {_touchdownSpeed:N1} m/s, tilt {_touchdownTilt:N0}°");
+                        if (crashed) Sfx(SoundId.Crash);
                         if (crashed && !IsClient)
                         {
                             // 충격: 12 m/s 초과분에 비례 (약 50 m/s면 치명적). 넘어지면(기울기) 추가 피해. 60 m/s를 넘으면 뗏목이 부서진다
@@ -1076,48 +1109,12 @@ namespace ProperTime.Demo
             if (_map.IsOpen) { _map.OnGUI(); return; }
 
             _fps = Mathf.Lerp(_fps, 1f / Mathf.Max(Time.unscaledDeltaTime, 1e-4f), 0.05f);
-            var date = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc).AddSeconds(Math.Min(_time, 2.5e11));
-            double dilation = (_time - _properTime) / Constants.Day;
-            string text =
-                $"{Loc.Label("Galaxy date")}{date:yyyy-MM-dd HH:mm:ss}   ({_fps:N0} fps)\n" +
-                $"{Loc.Label("Ship clock")}{_properTime / Constants.JulianYear:N4} yr" + (dilation > 0.01 ? $"   (behind galaxy by {dilation:N1} days)\n" : "\n") +
-                $"{Loc.Label("Time warp")}x{WarpLevels[_warpIndex]:N0}{(_warpLimited ? "  (CPU limited)" : "")}\n" +
-                $"{Loc.Label("System")}{_currentStar.Name}\n" +
-                $"{Loc.Label("Crew")}{_players.Count}/{NetSession.MaxPlayers}   {Loc.F("pilot {0}", NameOf(_helmId))}" +
-                (IsLocalPilot ? " " + Loc.T("(you)") : "") + "   ·   " + Loc.T(_seated ? "At the helm" : "On foot") + "\n\n";
-            text += _cruise != null ? CruiseText() : FlightText();
-
-            var style = new GUIStyle(GUI.skin.label) { fontSize = 14, richText = false };
-            style.normal.textColor = Color.white;
-            Panel(new Rect(10, 10, 560, 400));
-            GUI.Label(new Rect(18, 14, 550, 495), text, style);
-            DrawDebrisMarkers(baseStyle);
-            DrawSurvivalPanel(baseStyle);
+            if (_menu == Menu.Pause || _menu == Menu.Settings) { DrawMenus(baseStyle); return; } // 메뉴가 열리면 HUD는 숨긴다
+            DrawHud(baseStyle);
             DrawBuildMenu(baseStyle);
-
-            // 조작 안내 (오른쪽 아래, 설정에서 끌 수 있다)
-            if (_settings.ShowHelp)
-            {
-                Panel(new Rect(Screen.width - 440, Screen.height - 150, 432, 144), 0.5f);
-                var help = new GUIStyle(style) { fontSize = 12, wordWrap = true };
-                help.normal.textColor = new Color(0.78f, 0.82f, 0.88f);
-                string lines = _seated
-                    ? Loc.T("At the helm: W/S A/D tilt · Q/E spin · Shift/Ctrl throttle · Z full · X cut · V stand up") + "\n" +
-                      Loc.T("RCS: I/K J/L U/O · SAS: T, 1–8 · target [ ] · autopilot G · warp . ,")
-                    : Loc.T("On foot: WASD move · Shift run · Space jump · mouse look · E use · C outside view · 1–8 hotbar · Tab inventory");
-                GUI.Label(new Rect(Screen.width - 430, Screen.height - 146, 416, 140),
-                          lines + "\n" + Loc.T("Crew: F hook · H drill · M galaxy map · Esc menu · hammer (slot 1): LMB build, RMB take down, wheel change"), help);
-            }
-            DrawWalkerHud(baseStyle);
-            DrawCrewHud(baseStyle);
-            DrawStorage(baseStyle);
-
-            if (Time.time - _messageTime < 6 && _message.Length > 0)
-            {
-                var msg = new GUIStyle(style) { fontSize = 18, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-                msg.normal.textColor = new Color(1f, 0.85f, 0.4f);
-                GUI.Label(new Rect(0, 60, Screen.width, 30), _message, msg);
-            }
+            DrawInventory(baseStyle);
+            DrawTutorial(baseStyle);
+            DrawDownScreen(baseStyle);
             DrawEndScreen(baseStyle);
             DrawCrewLabels(baseStyle);
             DrawMenus(baseStyle);
@@ -1129,16 +1126,16 @@ namespace ProperTime.Demo
             double remainingCoord = _cruise.EndTime - _time;
             double remainingProper = _cruise.TotalProperTime - (_properTime - _cruiseProperStart);
             bool decelerating = _time - _cruise.StartTime > _cruise.HalfCoordinateTime;
-            string dest = _cruiseBodyIndex > 0 ? $"{_cruiseTarget.Name} (then planet {(char)('a' + _cruiseBodyIndex)})" : _cruiseTarget.Name;
+            string dest = _cruiseBodyIndex > 0 ? Loc.F("{0} (then planet {1})", _cruiseTarget.Name, (char)('a' + _cruiseBodyIndex)) : _cruiseTarget.Name;
             return
-                $"INTERSTELLAR CRUISE → {dest}\n" +
-                $"{Loc.Label("Drive")}{_cruise.Acceleration / TorchAcceleration:0.###} g {(decelerating ? "decelerating (flipped)" : "accelerating")}" +
-                $"   + gravity comp. {_gravityCompensation:G2} m/s²\n" +
+                Loc.F("INTERSTELLAR CRUISE → {0}", dest) + "\n" +
+                $"{Loc.Label("Drive")}{_cruise.Acceleration / TorchAcceleration:0.###} g {Loc.T(decelerating ? "decelerating (flipped)" : "accelerating")}" +
+                "   " + Loc.F("+ gravity comp. {0} m/s²", _gravityCompensation.ToString("G2")) + "\n" +
                 $"{Loc.Label("Speed")}{_beta:N6} c   ({_beta * Constants.SpeedOfLight / 1000:N0} km/s)\n" +
-                $"{Loc.Label("Lorentz γ")}{_gamma:N4}   (ship clock runs {1 / _gamma:P1} of galaxy rate)\n" +
-                $"{Loc.Label("Distance")}{remainingM / Constants.LightYear:N4} ly to go   (of {_cruise.Distance / Constants.LightYear:N3} ly)\n" +
-                $"{Loc.Label("ETA")}ship {remainingProper / Constants.JulianYear:N3} yr  /  galaxy {remainingCoord / Constants.JulianYear:N3} yr\n" +
-                "Ahead: blue-shifted & crowded (aberration). Behind: red & faint.\n";
+                $"{Loc.Label("Lorentz γ")}{_gamma:N4}   " + Loc.F("(ship clock runs {0} of galaxy rate)", (1 / _gamma).ToString("P1")) + "\n" +
+                $"{Loc.Label("Distance")}" + Loc.F("{0} ly to go   (of {1} ly)", (remainingM / Constants.LightYear).ToString("N4"), (_cruise.Distance / Constants.LightYear).ToString("N3")) + "\n" +
+                $"{Loc.Label("ETA")}" + Loc.F("ship {0} yr  /  galaxy {1} yr", (remainingProper / Constants.JulianYear).ToString("N3"), (remainingCoord / Constants.JulianYear).ToString("N3")) + "\n" +
+                Loc.T("Ahead: blue-shifted & crowded (aberration). Behind: red & faint.") + "\n";
         }
 
         private string FlightText()
@@ -1162,7 +1159,7 @@ namespace ProperTime.Demo
             double twr = g > 1e-6 ? ShipSystems.MainEngineThrust / _res.TotalMass / g : 0;
 
             string status = _landedOn == null ? ""
-                : (_touchdownSpeed > 12 || _touchdownTilt > 30) ? $"  [CRASHED {_touchdownSpeed:N0} m/s]" : "  [LANDED]";
+                : (_touchdownSpeed > 12 || _touchdownTilt > 30) ? "  " + Loc.F("[CRASHED {0} m/s]", _touchdownSpeed.ToString("N0")) : "  " + Loc.T("[LANDED]");
             var target = _system.Bodies[_targetIndex];
             double targetDist = math.distance(target.GetPosition(_time), _shipPos) - target.Radius;
 
@@ -1170,35 +1167,35 @@ namespace ProperTime.Demo
             if (!reference.IsStar)
             {
                 s += $"{Loc.Label("Body")}g {reference.SurfaceGravity:N2} m/s²   T {reference.Temperature:N0} K" +
-                     (reference.AtmosphereDensity > 0 ? $"   air {reference.AtmosphereDensity:G3} kg/m³\n" : "   no atmosphere\n");
+                     (reference.AtmosphereDensity > 0 ? "   " + Loc.F("air {0} kg/m³", reference.AtmosphereDensity.ToString("G3")) + "\n" : "   " + Loc.T("no atmosphere") + "\n");
                 s += $"{Loc.Label("Position")}{Math.Abs(lat):N2}°{(lat >= 0 ? "N" : "S")} {Math.Abs(lon):N2}°{(lon >= 0 ? "E" : "W")}" +
-                     $"   ground {(terrainHeight >= 0 || reference.Terrain?.HasOcean != true ? $"{terrainHeight:N0} m" : $"sea (depth {-terrainHeight:N0} m)")}\n";
-                s += $"{Loc.Label("Altitude")}{FormatDistance(altitude)}   (above ground {FormatDistance(agl)})\n";
-                s += $"{Loc.Label("Speed")}{math.length(relV):N1} m/s   ground {math.length(groundV):N1} m/s   vertical {vertical:+0.0;-0.0} m/s\n";
+                     "   " + (terrainHeight >= 0 || reference.Terrain?.HasOcean != true ? Loc.F("ground {0} m", terrainHeight.ToString("N0")) : Loc.F("sea (depth {0} m)", (-terrainHeight).ToString("N0"))) + "\n";
+                s += $"{Loc.Label("Altitude")}{FormatDistance(altitude)}   " + Loc.F("(above ground {0})", FormatDistance(agl)) + "\n";
+                s += $"{Loc.Label("Speed")}{math.length(relV):N1} m/s   " + Loc.F("ground {0} m/s   vertical {1} m/s", math.length(groundV).ToString("N1"), vertical.ToString("+0.0;-0.0")) + "\n";
             }
             else
             {
-                s += $"{Loc.Label("Distance")}{FormatDistance(math.length(rel))} from star\nSpeed        {math.length(relV):N1} m/s\n";
+                s += $"{Loc.Label("Distance")}" + Loc.F("{0} from star", FormatDistance(math.length(rel))) + $"\n{Loc.Label("Speed")}{math.length(relV):N1} m/s\n";
             }
-            s += $"{Loc.Label("Gravity")}{g:N3} m/s²" + (_airDensity > 1e-9 ? $"   air {_airDensity:G3} kg/m³  q {_dynamicPressure / 1000:N2} kPa\n" : "\n");
-            s += $"{Loc.Label("Orbit")}Pe {FormatDistance(orbit.Periapsis - reference.Radius)}  Ap {(orbit.IsBound ? FormatDistance(orbit.Apoapsis - reference.Radius) : "escape")}" +
+            s += $"{Loc.Label("Gravity")}{g:N3} m/s²" + (_airDensity > 1e-9 ? "   " + Loc.F("air {0} kg/m³", _airDensity.ToString("G3")) + $"  q {_dynamicPressure / 1000:N2} kPa\n" : "\n");
+            s += $"{Loc.Label("Orbit")}Pe {FormatDistance(orbit.Periapsis - reference.Radius)}  Ap {(orbit.IsBound ? FormatDistance(orbit.Apoapsis - reference.Radius) : Loc.T("escape"))}" +
                  $"  T {(orbit.IsBound ? FormatDuration(orbit.Period) : "-")}\n\n";
 
             if (_autopilot != null)
             {
                 double left = _autopilot.EndTime - _time;
-                s += $"AUTOPILOT → {_autopilot.Target.Name}   {FormatDuration(left)} left\n" +
-                     $"Torch drive  {_throttle * 100:N0}% of 1 g   (gravity comp. {_gravityCompensation:N3} m/s²)\n";
+                s += Loc.F("AUTOPILOT → {0}   {1} left", _autopilot.Target.Name, FormatDuration(left)) + "\n" +
+                     Loc.F("Torch drive  {0}% of 1 g   (gravity comp. {1} m/s²)", (_throttle * 100).ToString("N0"), _gravityCompensation.ToString("N3")) + "\n";
             }
             else
             {
                 s += $"{Loc.Label("Throttle")}{_throttle * 100:N0}%   ({ShipSystems.MainEngineThrust / _res.TotalMass * _throttle:N1} m/s², TWR {twr * _throttle:N2} / max {twr:N2})\n" +
-                     $"{Loc.Label("SAS")}{_attitude.Mode}   tilt {Vector3.Angle(_attitude.ThrustAxis, WorldSpace.ToUnity(math.normalize(rel))):N0}° from vertical\n";
+                     $"{Loc.Label("SAS")}{Loc.T(_attitude.Mode.ToString())}   " + Loc.F("tilt {0}° from vertical", Vector3.Angle(_attitude.ThrustAxis, WorldSpace.ToUnity(math.normalize(rel))).ToString("N0")) + "\n";
             }
             s += $"{Loc.Label("Δv used")}{_deltaVUsed:N0} m/s\n";
-            s += $"{Loc.Label("Target")}{target.Name}  {(target == reference ? "(here)" : FormatDistance(targetDist))}   [G] fly there\n";
+            s += $"{Loc.Label("Target")}{target.Name}  {(target == reference ? Loc.T("(here)") : FormatDistance(targetDist))}   " + Loc.T("[G] fly there") + "\n";
             if (_terrains.TryGetValue(reference, out var tr))
-                s += $"{Loc.Label("Terrain LOD")}{tr.DrawnChunks} chunks, depth {tr.MaxDrawnDepth}, building {tr.PendingBuilds}\n";
+                s += $"{Loc.Label("Terrain LOD")}" + Loc.F("{0} chunks, depth {1}, building {2}", tr.DrawnChunks, tr.MaxDrawnDepth, tr.PendingBuilds) + "\n";
             return s;
         }
 
